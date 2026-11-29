@@ -1888,19 +1888,31 @@ import cachetools as _cachetools
 # short-lived and never decides whether a header build may run.
 _spore_cold_sizes: "_cachetools.TTLCache[str, int]" = _cachetools.TTLCache(maxsize=10000, ttl=60)
 _spore_probing: set  = set()  # tokens with a header build or probe in flight
+_spore_probe_owners: dict = {}  # unique registration identity, protected by build lock
+
+
+def _retire_spore_probe(token: str, owner: object) -> None:
+    """A completed worker cannot retire a replacement's registration."""
+    with _spore_build_lock:
+        if _spore_probe_owners.get(token) is owner:
+            del _spore_probe_owners[token]
+            _spore_probing.discard(token)
+
 # Tokens whose header build just failed: the next attempt waits this long, so a
 # dead link is not rebuilt on every Range request.
 _spore_build_failed: "_cachetools.TTLCache[str, bool]" = _cachetools.TTLCache(maxsize=10000, ttl=30)
 _spore_build_lock = threading.Lock()
 
 
-def _spore_source_key(token: str) -> str:
+def _spore_source_key(token: str, identity: tuple | None = None) -> str:
     """Stable cache identity that changes when a virtual item changes release."""
-    try:
-        item = db.get_virtual_item(token) or {}
-        return f"{token}:{item.get('info_hash') or ''}"
-    except Exception:
-        return token
+    import spore_metadata
+    if identity is None:
+        item = db.get_virtual_item(token)
+        if not isinstance(item, dict):
+            raise ValueError('Spore source identity is unknown')
+        identity = spore_metadata.release_identity(item)
+    return spore_metadata.source_key(token, identity)
 
 # One playback session reopens the source several times a minute (seek, transcode
 # restart, client reconnect), so an unconditional liveness check would spend a CDN
@@ -2073,7 +2085,7 @@ def spore_stream_proxy(token: str):
             conditional=True,
         )
 
-    url = catbox.materialize(token)
+    url, release_snapshot = catbox.materialize_bound(token)
     if not url:
         log.warning("spore-stream: materialize FAILED token=%s ua=%r range=%s (%.1fs)",
                     token, ua, rng, _t.monotonic() - started)
@@ -2089,7 +2101,23 @@ def spore_stream_proxy(token: str):
 
     cdn_url = url
 
-    def _build_then_probe(cdn_url_: str, tok: str,
+    import spore_metadata
+
+    def _build_then_probe(cdn_url_: str, tok: str, owner: object,
+                          built: "threading.Event | None" = None) -> None:
+        try:
+            with spore_metadata.guarded_release(tok, release_snapshot):
+                _build_then_probe_locked(cdn_url_, tok, built)
+        except ValueError:
+            with _spore_build_lock:
+                _spore_build_failed.pop(tok, None)
+            log.info('spore-stream: release changed before/during build for token=%s', tok)
+        finally:
+            if built is not None:
+                built.set()
+            _retire_spore_probe(tok, owner)
+
+    def _build_then_probe_locked(cdn_url_: str, tok: str,
                           built: "threading.Event | None" = None) -> None:
         import json as _json, subprocess as _sp
         import strm_generator as _sg, db as _db, mp4_faststart as _fs
@@ -2116,6 +2144,7 @@ def spore_stream_proxy(token: str):
             v_extra_hex = cp.hex() if cp else ""
             # The build may have replaced a retired link; probe the current one.
             cdn_url_ = catbox.materialize(tok, record_playback=False) or cdn_url_
+            spore_metadata.assert_current(tok)
 
             res = _sp.run(
                 ["ffprobe", "-v", "quiet", "-print_format", "json",
@@ -2132,6 +2161,7 @@ def spore_stream_proxy(token: str):
             v_codec = (video[0].get("codec_name") if video else None)
             dur     = float(data.get("format", {}).get("duration", 0) or 0)
             preferred_idx = _sg._preferred_audio_index(audio)
+            spore_metadata.assert_current(tok)
             _db.save_spore_tracks(tok, {
                 "audio": audio, "subs": subs, "duration_s": dur,
                 "video_extradata_hex": v_extra_hex,
@@ -2148,9 +2178,6 @@ def spore_stream_proxy(token: str):
                          preferred_idx, tok)
         except Exception as exc:
             log.warning("spore-stream: post-build probe failed for %s: %s", tok, exc)
-        finally:
-            with _spore_build_lock:
-                _spore_probing.discard(tok)
 
     def _start_build() -> "threading.Event | None":
         """Start the header build and probe unless one is in flight or one
@@ -2159,14 +2186,15 @@ def spore_stream_proxy(token: str):
         with _spore_build_lock:
             if token in _spore_probing or token in _spore_build_failed:
                 return None
+            owner = object()
+            _spore_probe_owners[token] = owner
             _spore_probing.add(token)
         built = threading.Event()
         try:
-            threading.Thread(target=_build_then_probe, args=(cdn_url, token, built),
+            threading.Thread(target=_build_then_probe, args=(cdn_url, token, owner, built),
                              daemon=True, name=f"fsh-{token[:8]}").start()
         except BaseException:
-            with _spore_build_lock:
-                _spore_probing.discard(token)
+            _retire_spore_probe(token, owner)
             raise
         return built
 
@@ -2183,23 +2211,30 @@ def spore_stream_proxy(token: str):
                 log.info("spore-stream: token=%s warmed synchronously (%.1fs)",
                          token, _t.monotonic() - started)
 
-    source_identity = _spore_source_key(token)
+    try:
+        spore_metadata.require_identity(token, release_snapshot)
+        source_identity = _spore_source_key(token, release_snapshot)
+    except ValueError:
+        abort(502)  # A new request must resolve and bind the new release.
 
     def _raw_fetch(url_ref: str, start: int, end: int, file_size: int) -> bytes:
+        # Read-only serving uses immutable release keys and checks around each
+        # fetch; it must not wait for the background probe's long-held lock.
+        spore_metadata.require_identity(token, release_snapshot)
         cache_key = f"{source_identity}:{file_size}"
-        return spore_readthrough.read_range(
-            cache_key,
-            start,
-            end,
-            file_size,
-            lambda s, e: mp4_faststart.fetch_range(
-                url_ref,
-                s,
-                e,
-                rate_waits_max=40,
-                bounded_waits=False,
-            ),
-        )
+        def fetch_checked(s, e):
+            data = mp4_faststart.fetch_range(url_ref, s, e, rate_waits_max=40, bounded_waits=False)
+            spore_metadata.require_identity(token, release_snapshot)
+            return data
+        data = spore_readthrough.read_range(cache_key, start, end, file_size, fetch_checked)
+        spore_metadata.require_identity(token, release_snapshot)
+        return data
+
+    def _refresh_bound_url():
+        with spore_metadata.guarded_release(token, release_snapshot):
+            fresh = catbox.materialize(token)
+            spore_metadata.assert_current(token)
+            return fresh
 
     def _busy_response(exc: Exception):
         status_code = int(getattr(exc, "status", 503) or 503)
@@ -2252,7 +2287,7 @@ def spore_stream_proxy(token: str):
                 if getattr(exc, "status", None) in (429, 503):
                     raise
                 catbox.invalidate_url_cache(token)
-                fresh = catbox.materialize(token)
+                fresh = _refresh_bound_url()
                 if not fresh or fresh == url_box["value"]:
                     raise
                 url_box["value"] = fresh
@@ -2317,7 +2352,9 @@ def spore_stream_proxy(token: str):
             except Exception as exc:
                 fresh = None
                 if mp4_faststart.stale_link_status(getattr(exc, "status", None)):
-                    fresh = mp4_faststart.refresh_url(token, cdn_url)
+                    with spore_metadata.guarded_release(token, release_snapshot):
+                        fresh = mp4_faststart.refresh_url(token, cdn_url)
+                        spore_metadata.assert_current(token)
                 if not fresh:
                     log.warning("spore-stream: HEAD failed for cold token=%s: %s", token, exc)
                     abort(502)
@@ -2373,18 +2410,24 @@ def spore_stream_proxy(token: str):
             return _raw_fetch(url_box["value"], start, raw_end, file_size)
 
         try:
-            return mp4_faststart.serve_bytes(
+            spore_metadata.require_identity(token, release_snapshot)
+            data = mp4_faststart.serve_bytes(
                 info, url_box["value"], pos, end, raw_fetch=raw_fetch)
+            spore_metadata.require_identity(token, release_snapshot)
+            return data
         except Exception as exc:
             if getattr(exc, "status", None) in (429, 503):
                 raise
             catbox.invalidate_url_cache(token)
-            fresh = catbox.materialize(token)
+            fresh = _refresh_bound_url()
             if not fresh or fresh == url_box["value"]:
                 raise
             url_box["value"] = fresh
-            return mp4_faststart.serve_bytes(
+            spore_metadata.require_identity(token, release_snapshot)
+            data = mp4_faststart.serve_bytes(
                 info, url_box["value"], pos, end, raw_fetch=raw_fetch)
+            spore_metadata.require_identity(token, release_snapshot)
+            return data
 
     first_end = min(v_start + _SPORE_CHUNK - 1, v_end)
     try:

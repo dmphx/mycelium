@@ -29,6 +29,7 @@ import time
 from pathlib import Path
 
 import requests as req_lib
+import spore_metadata
 
 log = logging.getLogger(__name__)
 
@@ -83,12 +84,7 @@ _cache_locks_registry_lock = threading.Lock()
 
 
 def _token_lock(token: str) -> threading.RLock:
-    with _cache_locks_registry_lock:
-        lock = _cache_locks.get(token)
-        if lock is None:
-            lock = threading.RLock()
-            _cache_locks[token] = lock
-        return lock
+    return spore_metadata.token_lock(token)
 
 # TorBox's CDN enforces a per-file download rate limit and answers 429 with an
 # `X-Ratelimit-After: <seconds>` hint (typically 5). Retrying faster than that
@@ -411,6 +407,7 @@ def refresh_url(token: str, stale_url: str) -> str | None:
     try:
         catbox.invalidate_url_cache(token)
         fresh = catbox.materialize(token, record_playback=False)
+        spore_metadata.assert_current(token)
     except Exception as exc:
         log.warning("FastStart: CDN link refresh failed for %s: %s", token, exc)
         return None
@@ -428,12 +425,20 @@ def build_and_cache(cdn_url: str, token: str, source_key: str | None = None) -> 
     and the build retried; auth, gone and throttled statuses stay terminal.
     """
     with _token_lock(token):
+        try:
+            spore_metadata.assert_current(token)
+        except ValueError:
+            return False
         failure: dict = {}
         if _build_once(cdn_url, token, source_key, failure):
             return True
         if not stale_link_status(failure.get("status")):
             return False
         fresh = refresh_url(token, cdn_url)
+        try:
+            spore_metadata.assert_current(token)
+        except ValueError:
+            return False  # A later natural attempt must bind the new release.
         if not fresh:
             return False
         log.info("FastStart: retrying build for %s with a fresh CDN link", token)
@@ -451,31 +456,38 @@ def _build_once(cdn_url: str, token: str, source_key: str | None,
 
         try:
             cdn_size = probe_size(cdn_url)
+            spore_metadata.assert_current(token)
+
+            def fetch_checked(start: int, end: int) -> bytes:
+                spore_metadata.assert_current(token)
+                data = (_get(cdn_url, start, end, rate_waits_max=40, bounded_waits=False)
+                        if source_key else _get(cdn_url, start, end))
+                spore_metadata.assert_current(token)
+                return data
 
             if source_key:
                 import spore_readthrough
                 cache_key = f"{source_key}:{cdn_size}"
 
                 def get_raw(start: int, end: int) -> bytes:
-                    return spore_readthrough.read_range(
+                    spore_metadata.assert_current(token)
+                    data = spore_readthrough.read_range(
                         cache_key,
                         start,
                         end,
                         cdn_size,
-                        lambda s, e: _get(
-                            cdn_url,
-                            s,
-                            e,
-                            rate_waits_max=40,
-                            bounded_waits=False,
-                        ),
+                        fetch_checked,
                     )
+                    spore_metadata.assert_current(token)
+                    return data
             else:
-                get_raw = lambda start, end: _get(cdn_url, start, end)
+                get_raw = fetch_checked
 
             def _atomic_write(dest: Path, data: bytes) -> None:
+                spore_metadata.assert_current(token)
                 tmp = dest.with_suffix(".tmp")
                 tmp.write_bytes(data)
+                spore_metadata.assert_current(token)
                 tmp.replace(dest)
 
             # ftyp: first box  -  read header to get actual size, then fetch full box.

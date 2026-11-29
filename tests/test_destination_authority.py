@@ -15,10 +15,10 @@ import request_execution_plans as plans
 import request_plan_refresh as refresh
 from test_request_execution_plans import env, digest
 
-FIXTURE=Path(__file__).parent/'fixtures/destination-fence-model-v25-season-pack-width.json'
-FIXTURE_SHA='5208eddb1af7cb600293215c6573bfc833f2c9278e394f9be7e63e4c1f7e802a'
-INVENTORY=FIXTURE.with_name('destination-path-inventory-v25-season-pack-width.json')
-INVENTORY_SHA='d973d0ed13353de73799b14578d1181e30696b080f2166be62220ba9c431a14c'
+FIXTURE=Path(__file__).parent/'fixtures/destination-fence-model-v26-release-publication.json'
+FIXTURE_SHA='8ce5251339ccb22a45cc0432f7fe9a4c861813aa2ec46e4e7c1cf078b73d59e5'
+INVENTORY=FIXTURE.with_name('destination-path-inventory-v26-release-publication.json')
+INVENTORY_SHA='0066a69a0599ff70d9d726e38ced06c81bc8aa5ba9c6b75e994d373e2dfcf41f'
 MODEL=json.loads(FIXTURE.read_text())
 MEMBERS=[(kind,member) for kind in ('writer','reader') for member in MODEL[kind+'s']]
 
@@ -88,7 +88,7 @@ def test_source_inventory_has_actual_unfenced_writers_and_reader_unknowns(case):
     assert all(not x['runtime_authority_complete'] for x in inventory['reader_domains'])
     for item in inventory['audited_python_files']+[pin for x in inventory['writer_groups']+inventory['reader_domains'] for pin in x['source_files']]:
         assert hashlib.sha256((source/item['path']).read_bytes()).hexdigest()==item['sha256']
-    assert len(inventory['audited_python_files'])==112 and len(inventory['static_sink_calls'])==181
+    assert len(inventory['audited_python_files'])==113 and len(inventory['static_sink_calls'])==183
     from tools.source_inventory import sink_calls
     assert inventory['static_sink_calls']==sink_calls(source, [x['path'] for x in inventory['audited_python_files']])
     assert inventory['omitted_runtime_domains']
@@ -743,7 +743,7 @@ def test_playback_progress_inventory_keeps_the_same_writer_scope():
 
 def test_rebased_season_width_inventory_preserves_sink_membership():
     parent=INVENTORY.with_name('destination-path-inventory-v24-playback-progress.json')
-    before=json.loads(parent.read_bytes());after=json.loads(INVENTORY.read_bytes())
+    before=json.loads(parent.read_bytes());after=json.loads(INVENTORY.with_name('destination-path-inventory-v25-season-pack-width.json').read_bytes())
     assert after['parent_inventory_sha256']==hashlib.sha256(parent.read_bytes()).hexdigest()
     assert after['added_audited_paths']==[]
     assert {r['path'] for r in after['reviewed_source_changes']}=={'strm_generator.py'}
@@ -751,3 +751,27 @@ def test_rebased_season_width_inventory_preserves_sink_membership():
     assert strip(after['static_sink_calls'])==strip(before['static_sink_calls'])
     for key in ['omitted_runtime_domains','required_before_live_authority','runtime_completeness','source_search_is_completeness_proof','model_qualification_only']:
         assert after[key]==before[key]
+
+
+def test_release_metadata_inventory_preserves_limits_and_names_new_sink():
+    prior_path=INVENTORY.with_name('destination-path-inventory-v22-episode-proof-readers.json')
+    prior=json.loads(prior_path.read_bytes());current=json.loads(INVENTORY.with_name('destination-path-inventory-v23-release-metadata.json').read_bytes())
+    assert current['parent_inventory_sha256']==hashlib.sha256(prior_path.read_bytes()).hexdigest()
+    assert current['added_audited_paths']==['spore_metadata.py']
+    assert {r['path'] for r in current['reviewed_source_changes']}=={'app.py','catbox.py','db.py','mp4_faststart.py','strm_generator.py'}
+    added=[r for r in current['static_sink_calls'] if r['path']=='spore_metadata.py']
+    assert [(r['function'],r['call']) for r in added]==[('invalidate','atomic_write_text'),('invalidate','os.rename')]
+    for key in ['omitted_runtime_domains','required_before_live_authority','runtime_completeness','source_search_is_completeness_proof','model_qualification_only']:
+        assert current[key]==prior[key]
+
+
+
+
+def test_current_release_inventory_joins_merged_main():
+    parent=INVENTORY.with_name('destination-path-inventory-v25-season-pack-width.json')
+    before=json.loads(parent.read_bytes());current=json.loads(INVENTORY.read_bytes())
+    assert current['parent_inventory_sha256']==hashlib.sha256(parent.read_bytes()).hexdigest()
+    assert current['added_audited_paths']==['spore_metadata.py']
+    assert {x['path'] for x in current['reviewed_source_changes']}=={'app.py','catbox.py','db.py','mp4_faststart.py','strm_generator.py'}
+    for key in ['omitted_runtime_domains','required_before_live_authority','runtime_completeness','source_search_is_completeness_proof','model_qualification_only']:
+        assert current[key]==before[key]

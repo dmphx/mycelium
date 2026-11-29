@@ -326,7 +326,7 @@ def test_spore_cache_fast_path_requires_current_proof(proof_inputs, monkeypatch,
 @pytest.mark.parametrize('route', ['cache', 'probe'])
 @pytest.mark.parametrize('changed', [False, True])
 def test_both_background_preload_routes_use_exact_proof(proof_inputs, monkeypatch, route, changed):
-    import strm_generator as sg, catbox, playback_guard
+    import strm_generator as sg, catbox, playback_guard, sys
     module, kwargs, file = proof_inputs
     proof, _ = module.prove_file(stream(), {'files': [file]}, **kwargs)
     item = dict(token='preload-proof', info_hash='a'*40, imdb_id='tt0388629', season=21,
@@ -335,6 +335,8 @@ def test_both_background_preload_routes_use_exact_proof(proof_inputs, monkeypatc
     ready = dict(id=5, hash='a'*40, files=files)
     database = Mock(); database.get_virtual_items_by_hash.return_value=[item]
     database.get_unprobed_spore_items.return_value=[item];database.load_spore_tracks.return_value=None
+    database.get_virtual_item.return_value=item
+    monkeypatch.setitem(sys.modules, 'db', database)
     monkeypatch.setattr(sg, 'db', database)
     monkeypatch.setattr(sg.settings, 'get', lambda *a: True)
     monkeypatch.setattr(playback_guard, 'defer', lambda *a: False)

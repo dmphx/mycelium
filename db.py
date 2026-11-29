@@ -1399,15 +1399,24 @@ def update_virtual_item_upgrade(token: str, info_hash: str, magnet: str,
                                  quality: str | None, source: str | None) -> None:
     """Swap in a better torrent for an existing virtual item (upgrade). Clears the
     cached torbox_id and file_id so next playback re-materializes with new hash."""
-    with _connect() as conn:
-        conn.execute(
+    import spore_metadata
+    with spore_metadata.token_lock(token), _connect() as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        try:
+            row = conn.execute('SELECT * FROM virtual_items WHERE token=?', (token,)).fetchone()
+            if row is not None:
+                spore_metadata.invalidate(dict(row))
+            conn.execute(
             """UPDATE virtual_items
                SET info_hash=?, magnet=?, quality=?, source=?,
-                   torbox_id=NULL, file_id=NULL
+                   torbox_id=NULL, file_id=NULL, spore_tracks=NULL
                WHERE token=?""",
             (info_hash, magnet, quality, source, token),
-        )
-        conn.commit()
+            )
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
 
 
 def repoint_virtual_item(token: str, old_hash: str, info_hash: str, magnet: str,
@@ -1417,8 +1426,16 @@ def repoint_virtual_item(token: str, old_hash: str, info_hash: str, magnet: str,
     old_hash. Clears everything that belonged to the old release (TorBox ids,
     probed Spore tracks, usenet and RealDebrid state) so the next play and the
     stub probe start from the new one. Returns whether the row changed."""
-    with _connect() as conn:
-        cur = conn.execute(
+    import spore_metadata
+    with spore_metadata.token_lock(token), _connect() as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        try:
+            row = conn.execute('SELECT * FROM virtual_items WHERE token=? AND lower(info_hash)=lower(?)', (token, old_hash)).fetchone()
+            if row is None:
+                conn.rollback()
+                return False
+            spore_metadata.invalidate(dict(row))
+            cur = conn.execute(
             """UPDATE virtual_items
                SET info_hash=?, magnet=?, quality=?, source=?, size_gb=?,
                    torbox_id=NULL, file_id=NULL, spore_tracks=NULL,
@@ -1426,9 +1443,12 @@ def repoint_virtual_item(token: str, old_hash: str, info_hash: str, magnet: str,
                    nzb_url=NULL, usenet_id=NULL
                WHERE token=? AND lower(info_hash)=lower(?)""",
             (info_hash.lower(), magnet, quality, source, size_gb, token, old_hash),
-        )
-        conn.commit()
-        return cur.rowcount == 1
+            )
+            conn.commit()
+            return cur.rowcount == 1
+        except BaseException:
+            conn.rollback()
+            raise
 
 
 def get_upgradeable_virtual_items() -> list[dict]:
@@ -1581,9 +1601,18 @@ def update_virtual_torbox_id(token: str, torbox_id: int | None) -> None:
 
 
 def update_virtual_file_id(token: str, file_id: int) -> None:
-    with _connect() as conn:
-        conn.execute("UPDATE virtual_items SET file_id=? WHERE token=?", (file_id, token))
-        conn.commit()
+    import spore_metadata
+    with spore_metadata.token_lock(token), _connect() as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        try:
+            row = conn.execute('SELECT * FROM virtual_items WHERE token=?', (token,)).fetchone()
+            if row is not None and row['file_id'] != file_id:
+                spore_metadata.invalidate(dict(row))
+                conn.execute('UPDATE virtual_items SET file_id=?, spore_tracks=NULL WHERE token=?', (file_id, token))
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
 
 
 def update_virtual_item_imdb(token: str, imdb_id: str) -> None:
@@ -1715,6 +1744,8 @@ def get_virtual_item_imdb_ids_under_path(directory: str) -> set[str]:
 def save_spore_tracks(token: str, tracks: dict) -> None:
     """Persist audio/subtitle track info from ffprobe so stub regeneration can reuse it."""
     import json as _json
+    import spore_metadata
+    spore_metadata.assert_current(token)
     with _connect() as conn:
         conn.execute(
             "UPDATE virtual_items SET spore_tracks=? WHERE token=?",

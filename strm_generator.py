@@ -1132,9 +1132,14 @@ def _cache_cdn_url(info_hash: str, ready_item: dict, title: str) -> None:
                 continue
             binding_kwargs = ({'proof_binding': episode_selection.item_binding(vi)}
                               if vi.get('episode_file_proof') is not None else {})
-            if _catbox.cache_url(token, cdn_url, **binding_kwargs) is False:
+            import spore_metadata
+            try:
+                with spore_metadata.guarded_release(token, spore_metadata.release_identity(vi)):
+                    if _catbox.cache_url(token, cdn_url, **binding_kwargs) is False:
+                        continue
+            except ValueError:
                 continue
-            _preload_spore(cdn_url, token)
+            _preload_spore(cdn_url, token, expected_release=spore_metadata.release_identity(vi))
             cached_count += 1
 
         log.info("Preload: %s CDN URLs cached (%d/%d tokens)", title, cached_count, len(all_items))
@@ -1205,6 +1210,8 @@ def update_minfo_preferred_audio(token: str, audio_index: int) -> None:
     now only removes any leftover preferred_audio= line so the dead remap path
     can never fire. audio_index is kept for call-site compatibility.
     """
+    import spore_metadata
+    spore_metadata.assert_current(token)
     item = db.get_virtual_item(token)
     if not item or not item.get("strm_path"):
         return
@@ -1216,13 +1223,25 @@ def update_minfo_preferred_audio(token: str, audio_index: int) -> None:
         lines = minfo_path.read_text(encoding="utf-8").splitlines()
         new_lines = [l for l in lines if not l.startswith("preferred_audio=")]
         if new_lines != lines:
+            spore_metadata.assert_current(token)
             atomic_write_text(minfo_path, "\n".join(new_lines) + "\n")
             log.info("Spore: stripped deprecated preferred_audio from .minfo for token=%s", token)
     except Exception as exc:
         log.warning("Spore: could not update .minfo for token=%s: %s", token, exc)
 
 
-def _preload_spore(cdn_url: str, token: str, build_fsh: bool = True) -> None:
+def _preload_spore(cdn_url: str, token: str, build_fsh: bool = True,
+                   expected_release: tuple | None = None) -> None:
+    """Serialize probe publication with release swaps; reject a queued old release."""
+    import spore_metadata
+    try:
+        with spore_metadata.guarded_release(token, expected_release):
+            _preload_spore_locked(cdn_url, token, build_fsh)
+    except ValueError:
+        log.info('Preload: release changed before probe for token=%s', token)
+
+
+def _preload_spore_locked(cdn_url: str, token: str, build_fsh: bool = True) -> None:
     """Probe CDN tracks and optionally build fast-start cache for a Plex stub.
 
     build_fsh=True  -- full preload path: build .fsh cache + ffprobe (used on first play / preload)
@@ -2213,10 +2232,17 @@ def probe_pending_stubs() -> dict:
 
                 binding_kwargs = ({'proof_binding': episode_selection.item_binding(vi)}
                                   if vi.get('episode_file_proof') is not None else {})
-                if _catbox.cache_url(token, cdn_url, **binding_kwargs) is False:
+                import spore_metadata
+                try:
+                    with spore_metadata.guarded_release(token, spore_metadata.release_identity(vi)):
+                        if _catbox.cache_url(token, cdn_url, **binding_kwargs) is False:
+                            skipped += 1
+                            continue
+                except ValueError:
                     skipped += 1
                     continue
-                _preload_spore(cdn_url, token, build_fsh=False)
+                _preload_spore(cdn_url, token, build_fsh=False,
+                               expected_release=spore_metadata.release_identity(vi))
                 probed += 1
 
         except Exception as exc:
@@ -2239,6 +2265,8 @@ def update_stub_from_probe(token: str, audio_streams: list[dict],
     the correct track layout (enabling audio switching and subtitle selection).
     Returns True if the stub was updated.
     """
+    import spore_metadata
+    spore_metadata.assert_current(token)
     item = db.get_virtual_item(token)
     if not item:
         return False
@@ -2296,6 +2324,7 @@ def update_stub_from_probe(token: str, audio_streams: list[dict],
                     lines.append(f"cdn_audio_codec={cdn_codec}")
                 if cdn_vcodec:
                     lines.append(f"cdn_video_codec={cdn_vcodec}")
+                spore_metadata.assert_current(token)
                 atomic_write_text(minfo_path, "\n".join(lines) + "\n")
                 log.info("Spore: cdn_audio_codec=%s cdn_video_codec=%s saved to .minfo for token=%s",
                          cdn_codec or "?", cdn_vcodec or "?", token)
@@ -2335,6 +2364,7 @@ def update_stub_from_probe(token: str, audio_streams: list[dict],
             video_codec_private=v_priv,
             default_audio_idx=default_idx,
         )
+        spore_metadata.assert_current(token)
         atomic_write_bytes(mkv_path, stub)
         log.info(
             "Spore: updated stub for token=%s with %d audio + %d subs",
@@ -2343,6 +2373,7 @@ def update_stub_from_probe(token: str, audio_streams: list[dict],
         if codec_changed:
             try:
                 import media_servers
+                spore_metadata.assert_current(token)
                 media_servers.request_reanalyze(strm_path)
                 log.info("Spore: codec corrected to %s for token=%s; queued Plex re-analyze",
                          video_codec or "?", token)
@@ -2352,6 +2383,7 @@ def update_stub_from_probe(token: str, audio_streams: list[dict],
         # This applies to both stub MKV library and .strm library
         try:
             quality = item.get("quality")
+            spore_metadata.assert_current(token)
             update_nfo_streamdetails(strm_path, quality,
                                      audio_tracks or [], subtitle_tracks or [])
         except Exception as _nfo_exc:
