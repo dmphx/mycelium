@@ -15,10 +15,10 @@ import request_execution_plans as plans
 import request_plan_refresh as refresh
 from test_request_execution_plans import env, digest
 
-FIXTURE=Path(__file__).parent/'fixtures/destination-fence-model-v24-playback-progress.json'
-FIXTURE_SHA='b79bb8f28ffa82b3a110e7ec22fec48386627354cc65a315c44f2a4af6033a4b'
-INVENTORY=FIXTURE.with_name('destination-path-inventory-v24-playback-progress.json')
-INVENTORY_SHA='52d3e43b400bc062e322e034529cebc4da467fc3f8904cb6a988278c442ea6b0'
+FIXTURE=Path(__file__).parent/'fixtures/destination-fence-model-v25-season-pack-width.json'
+FIXTURE_SHA='5208eddb1af7cb600293215c6573bfc833f2c9278e394f9be7e63e4c1f7e802a'
+INVENTORY=FIXTURE.with_name('destination-path-inventory-v25-season-pack-width.json')
+INVENTORY_SHA='d973d0ed13353de73799b14578d1181e30696b080f2166be62220ba9c431a14c'
 MODEL=json.loads(FIXTURE.read_text())
 MEMBERS=[(kind,member) for kind in ('writer','reader') for member in MODEL[kind+'s']]
 
@@ -731,10 +731,22 @@ def test_proof_reader_inventory_changes_only_explicit_source_hashes():
 
 def test_playback_progress_inventory_keeps_the_same_writer_scope():
     parent=INVENTORY.with_name('destination-path-inventory-v22-episode-proof-readers.json')
-    before=json.loads(parent.read_bytes());after=json.loads(INVENTORY.read_bytes())
+    before=json.loads(parent.read_bytes());after=json.loads(INVENTORY.with_name('destination-path-inventory-v24-playback-progress.json').read_bytes())
     assert after['parent_inventory_sha256']==hashlib.sha256(parent.read_bytes()).hexdigest()
     assert after['added_audited_paths']==[]
     assert {r['path'] for r in after['reviewed_source_changes']}=={'db.py','enrichment.py','playback_guard.py'}
+    strip=lambda rows:[{k:v for k,v in row.items() if k!='line'} for row in rows]
+    assert strip(after['static_sink_calls'])==strip(before['static_sink_calls'])
+    for key in ['omitted_runtime_domains','required_before_live_authority','runtime_completeness','source_search_is_completeness_proof','model_qualification_only']:
+        assert after[key]==before[key]
+
+
+def test_rebased_season_width_inventory_preserves_sink_membership():
+    parent=INVENTORY.with_name('destination-path-inventory-v24-playback-progress.json')
+    before=json.loads(parent.read_bytes());after=json.loads(INVENTORY.read_bytes())
+    assert after['parent_inventory_sha256']==hashlib.sha256(parent.read_bytes()).hexdigest()
+    assert after['added_audited_paths']==[]
+    assert {r['path'] for r in after['reviewed_source_changes']}=={'strm_generator.py'}
     strip=lambda rows:[{k:v for k,v in row.items() if k!='line'} for row in rows]
     assert strip(after['static_sink_calls'])==strip(before['static_sink_calls'])
     for key in ['omitted_runtime_domains','required_before_live_authority','runtime_completeness','source_search_is_completeness_proof','model_qualification_only']:
