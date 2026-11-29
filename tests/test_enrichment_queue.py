@@ -454,6 +454,9 @@ def test_plex_playback_event_is_durable_and_idempotent():
     assert db.record_plex_playback_event(
         "event-1", "session-1", "rating-1", "player-1", token
     ) is False
+    assert db.recent_plex_playback(600) is False
+    db.record_plex_playback_event('event-1', 'session-1', 'rating-1', 'player-1', token, view_offset_ms=0)
+    db.record_plex_playback_event('event-1', 'session-1', 'rating-1', 'player-1', token, view_offset_ms=7000)
     assert db.recent_plex_playback(600) is True
 
 

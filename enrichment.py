@@ -199,6 +199,15 @@ def seed(token: str, reason: str = "manual") -> int:
     return db.queue_media_enrichment(items, reason=reason)
 
 
+def _view_offset_ms(raw: str | None) -> int | None:
+    if not isinstance(raw, str) or not raw.isascii() or not raw.isdigit():
+        return None
+    if len(raw) > 19:
+        return None
+    value = int(raw)
+    return value if value <= 2**63 - 1 else None
+
+
 def _session_identity(node: ET.Element) -> tuple[str, str, str, str] | None:
     session = next((child for child in node if child.tag == "Session"), None)
     player = next((child for child in node if child.tag == "Player"), None)
@@ -303,7 +312,8 @@ def poll_plex_sessions() -> dict:
             item = db.find_virtual_item_by_plex_path(part_path) if part_path else None
             token = item.get("token") if item else None
             needs_queue = db.record_plex_playback_event(
-                event_id, session_id, rating_key, player_id, token
+                event_id, session_id, rating_key, player_id, token,
+                view_offset_ms=_view_offset_ms(node.get('viewOffset')),
             )
             if not needs_queue or not token:
                 continue
