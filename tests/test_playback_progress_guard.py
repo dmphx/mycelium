@@ -152,5 +152,9 @@ def test_transport_guard_is_active(db):
     for argv in [['ssh', 'unraid', 'true'], ['docker', 'ps']]:
         with pytest.raises(PermissionError):
             subprocess.run(argv)
-    with pytest.raises(PermissionError):
+    with pytest.raises(OSError, match=r"^(playback regression transport guard|ci_offline_guard: network lookup to 'api\.torbox\.app' refused)$"):
         socket.getaddrinfo('api.torbox.app', 443)
+    plugin = sys.modules.get('tools.ci_offline_guard')
+    lookup = plugin._real_getaddrinfo if plugin is not None else socket.getaddrinfo
+    with pytest.raises(PermissionError, match='^playback regression transport guard$'):
+        lookup('api.torbox.app', 443)
