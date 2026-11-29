@@ -35,7 +35,7 @@ log = logging.getLogger(__name__)
 # above the household library sizes Mycelium targets.
 _URL_CACHE_TTL_SEC = 82800  # 23 hours  -  within TorBox CDN URL 24h validity
 ON_PLAY_READY_TIMEOUT_SEC = 45  # max wait on-play before giving up (cached = seconds)
-_url_cache: "cachetools.TTLCache[str, tuple[str, float]]" = cachetools.TTLCache(
+_url_cache: "cachetools.TTLCache[str, tuple]" = cachetools.TTLCache(
     maxsize=10000, ttl=_URL_CACHE_TTL_SEC
 )
 _url_cache_lock = threading.Lock()
@@ -156,8 +156,13 @@ def materialize_bound(token: str) -> tuple[str | None, tuple | None]:
     import spore_metadata
     # Rejected public keys must not allocate an immortal release lock. The
     # second lookup closes removal/replacement between admission and locking.
-    if not isinstance(db.get_virtual_item(token), dict):
+    item = db.get_virtual_item(token)
+    if not isinstance(item, dict):
         return None, None
+    pair = _cached_release_pair(token, item)
+    if pair is not None:
+        _record_playback_touch(token)
+        return pair
     with _token_lock(token):
         if not isinstance(db.get_virtual_item(token), dict):
             return None, None
@@ -208,32 +213,79 @@ def _record_playback_touch(token: str) -> None:
     _touch_debounced(token)
 
 
+def _drop_cache_entry(token: str, entry: tuple) -> None:
+    with _url_cache_lock:
+        if _url_cache.get(token) is entry:
+            del _url_cache[token]
+
+
+def _cached_release_pair(token: str, item: dict) -> tuple[str, tuple] | None:
+    """Read an immutable, fully bound entry without the long release lock.
+
+    Short cache locks never cover DB reads or waiting for a release owner.
+    Both the captured row and recheck must match the entry's full identity
+    and proof, so an equal URL or an A->B->A row sequence is not an entry join.
+    """
+    import episode_selection
+    import spore_metadata
+    try:
+        identity = spore_metadata.release_identity(item)
+        proof = episode_selection.item_binding(item)
+        with _url_cache_lock:
+            entry = _url_cache.get(token)
+        if not entry:
+            return None
+        if (len(entry) != 4 or entry[1] <= time.monotonic()
+                or entry[2] != proof or entry[3] != identity):
+            _drop_cache_entry(token, entry)
+            return None
+        current = db.get_virtual_item(token)
+        if (not isinstance(current, dict)
+                or spore_metadata.release_identity(current) != entry[3]
+                or episode_selection.item_binding(current) != entry[2]
+                or entry[1] <= time.monotonic()):
+            _drop_cache_entry(token, entry)
+            return None
+        return entry[0], entry[3]
+    except Exception:
+        return None
+
+
 def _cache_get(token: str, proof_binding: str | None = None) -> str | None:
     with _url_cache_lock:
         entry = _url_cache.get(token)
-        if (entry and entry[1] > time.monotonic()
-                and (entry[2] if len(entry) > 2 else None) == proof_binding):
-            return entry[0]
-        if entry:
-            del _url_cache[token]
+    if (entry and entry[1] > time.monotonic()
+            and (entry[2] if len(entry) > 2 else None) == proof_binding):
+        if len(entry) == 4:
+            import spore_metadata
+            item = db.get_virtual_item(token)
+            if not isinstance(item, dict) or spore_metadata.release_identity(item) != entry[3]:
+                _drop_cache_entry(token, entry)
+                return None
+        return entry[0]
+    if entry:
+        _drop_cache_entry(token, entry)
     return None
 
 
 def _cache_put(token: str, url: str, proof_binding: str | None = None) -> None:
+    import spore_metadata
+    item = db.get_virtual_item(token)
+    if not isinstance(item, dict):
+        return  # No identity, no cache publication (including unknown keys).
+    identity = spore_metadata.release_identity(item)
     with _url_cache_lock:
-        _url_cache[token] = ((url, time.monotonic() + _URL_CACHE_TTL_SEC, proof_binding)
-                             if proof_binding is not None else
-                             (url, time.monotonic() + _URL_CACHE_TTL_SEC))
+        _url_cache[token] = (url, time.monotonic() + _URL_CACHE_TTL_SEC, proof_binding, identity)
 
 
 def cached_url(token: str) -> str | None:
-    """Read a URL only under the current virtual item's proof binding."""
-    import episode_selection
+    """Read only a current, full-release/proof-bound URL cache entry."""
     try:
-        binding = episode_selection.item_binding(db.get_virtual_item(token))
+        item = db.get_virtual_item(token)
+        pair = _cached_release_pair(token, item) if isinstance(item, dict) else None
+        return pair[0] if pair is not None else None
     except Exception:
         return None
-    return _cache_get(token, binding)
 
 
 def cache_url(token: str, url: str, proof_binding: str | None = None) -> bool:
@@ -1253,7 +1305,7 @@ def _sweep_caches() -> None:
     now_mono = time.monotonic()
 
     with _url_cache_lock:
-        for t in [t for t, (_, exp) in _url_cache.items() if exp <= now_mono]:
+        for t in [t for t, entry in _url_cache.items() if entry[1] <= now_mono]:
             del _url_cache[t]
 
     with _fail_cache_lock:

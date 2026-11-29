@@ -49,3 +49,11 @@ the background probe's long-held lock.
 
 Public bound resolution checks the row before creating a shared lock and then
 checks again after locking. Unknown requests therefore retain no registry keys.
+
+Hot URL entries store immutable full release identity and episode proof alongside
+the URL and expiry. A known row, matching entry and a final row/proof/expiry
+recheck permit a read without the background probe's release lock. The URL
+string alone is never a binding. Stale, unbound, legacy, expired and missing
+entries use the locked path and its known-row revalidation. Short cache locks
+are released before DB reads or waiting for a release owner. Cache sweeping
+accepts both the old tuple shapes and the new bound entry shape.

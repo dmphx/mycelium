@@ -284,6 +284,7 @@ def test_release_swap_invalidates_cached_url(world, monkeypatch):
     import catbox
     db, tmp = world
     seed(db)
+    monkeypatch.setattr(catbox, 'db', db)
     catbox._cache_put('key', 'https://cdn.test/old')
     assert catbox._cache_get('key')
     db.update_virtual_item_upgrade('key', 'new', 'm', None, None)
@@ -514,3 +515,115 @@ def test_fsh_final_rename_rechecks_after_temporary_write(world, monkeypatch):
         pass
     assert not ok and not fsh.exists()
     assert fsh.with_suffix('.tmp').is_file()  # Preserve the owned unfinished evidence.
+
+
+def test_hot_bound_cache_does_not_wait_for_background_probe(world, monkeypatch):
+    import catbox
+    import time
+    db, tmp = world
+    seed(db)
+    monkeypatch.setattr(catbox, 'db', db)
+    monkeypatch.setattr(catbox, '_record_playback_touch', lambda *a: None)
+    catbox._cache_put('key', 'https://cdn.test/current')
+    held, release, complete = threading.Event(), threading.Event(), threading.Event()
+    results, errors = [], []
+    def probe():
+        try:
+            with metadata.guarded_release('key'):
+                held.set()
+                release.wait(2)
+        except Exception as exc:
+            errors.append(exc)
+    def read():
+        start = time.monotonic()
+        try:
+            results.append((catbox.materialize_bound('key'), time.monotonic() - start))
+        except Exception as exc:
+            errors.append(exc)
+        finally:
+            complete.set()
+    owner = threading.Thread(target=probe, daemon=True);owner.start()
+    assert held.wait(1)
+    reader = threading.Thread(target=read, daemon=True);reader.start()
+    try:
+        assert complete.wait(.05), 'cached resolution waited for the held read-only probe'
+        assert not release.is_set() and owner.is_alive()
+    finally:
+        release.set();owner.join(1);reader.join(1)
+    assert not errors and not owner.is_alive() and not reader.is_alive()
+    assert results[0][0][0] == 'https://cdn.test/current' and results[0][1] < .05
+
+
+@pytest.mark.parametrize('kind', ['stale', 'file', 'provider', 'expired', 'unbound', 'legacy', 'proof'])
+def test_invalid_cache_entry_requires_the_locked_path(world, monkeypatch, kind):
+    import catbox
+    import time
+    db, tmp = world
+    seed(db)
+    monkeypatch.setattr(catbox, 'db', db)
+    monkeypatch.setattr(catbox, '_record_playback_touch', lambda *a: None)
+    current = metadata.release_identity(db.get_virtual_item('key'))
+    entry = ('https://cdn.test/stale', time.monotonic() + 60, None, current)
+    if kind == 'stale':
+        entry = (*entry[:3], ('other-hash', *current[1:]))
+    elif kind == 'file':
+        entry = (*entry[:3], (current[0], 999, *current[2:]))
+    elif kind == 'provider':
+        entry = (*entry[:3], (*current[:3], 'other-provider', *current[4:]))
+    elif kind == 'expired':
+        entry = (entry[0], time.monotonic() - 1, *entry[2:])
+    elif kind == 'unbound':
+        entry = (*entry[:3], None)
+    elif kind == 'legacy':
+        entry = entry[:2]
+    else:
+        entry = (entry[0], entry[1], 'wrong-proof', entry[3])
+    catbox._url_cache['key'] = entry
+    locked = []
+    original = catbox._token_lock
+    def lock(token):
+        locked.append(token)
+        return original(token)
+    monkeypatch.setattr(catbox, '_token_lock', lock)
+    monkeypatch.setattr(catbox, 'materialize', lambda token: 'https://cdn.test/fresh')
+    assert catbox.materialize_bound('key') == ('https://cdn.test/fresh', current)
+    assert locked == ['key']
+
+
+def test_cache_entry_identity_not_url_equality_survives_aba(world, monkeypatch):
+    import catbox
+    db, tmp = world
+    seed(db)
+    monkeypatch.setattr(catbox, 'db', db)
+    monkeypatch.setattr(catbox, '_record_playback_touch', lambda *a: None)
+    same_url = 'https://cdn.test/shared-locator'
+    a = metadata.release_identity(db.get_virtual_item('key'))
+    catbox._cache_put('key', same_url)
+    db.update_virtual_item_upgrade('key', 'B', 'm', None, None)
+    catbox._cache_put('key', same_url)
+    b_entry = catbox._url_cache['key']
+    db.update_virtual_item_upgrade('key', 'old', 'old-magnet', None, None)
+    db.update_virtual_file_id('key', 3)
+    assert metadata.release_identity(db.get_virtual_item('key')) == a
+    # Retain B's stale entry after A->B->A. The text of its URL is identical;
+    # only a join to the full stored release identity can refuse it.
+    catbox._url_cache['key'] = b_entry
+    calls = []
+    monkeypatch.setattr(catbox, 'materialize', lambda token: calls.append(token) or 'https://cdn.test/rebound-A')
+    assert catbox.materialize_bound('key') == ('https://cdn.test/rebound-A', a)
+    assert calls == ['key']
+
+
+def test_bound_cache_rechecks_row_after_reading_entry(world, monkeypatch):
+    import catbox
+    db, tmp = world
+    seed(db)
+    monkeypatch.setattr(catbox, 'db', db)
+    monkeypatch.setattr(catbox, '_record_playback_touch', lambda *a: None)
+    item = db.get_virtual_item('key')
+    catbox._cache_put('key', 'https://cdn.test/A')
+    changed = {**item, 'info_hash': 'B'}
+    answers = iter([item, changed, changed, changed])
+    monkeypatch.setattr(db, 'get_virtual_item', lambda *a: next(answers))
+    monkeypatch.setattr(catbox, 'materialize', lambda *a: 'https://cdn.test/B')
+    assert catbox.materialize_bound('key') == ('https://cdn.test/B', metadata.release_identity(changed))
