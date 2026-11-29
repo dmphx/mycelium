@@ -38,6 +38,12 @@ def source_key(token: str, identity: tuple) -> str:
     return token + ':' + hashlib.sha256(json.dumps(identity, separators=(',', ':')).encode()).hexdigest()
 
 
+def active_identity(token: str) -> tuple | None:
+    """Identity earned by the enclosing build, never inferred at publication."""
+    assert_current(token)
+    bindings = getattr(_active, 'bindings', {}).get(token, ())
+    return bindings[0] if bindings else None
+
 
 def release_identity(item: dict) -> tuple:
     return tuple(item.get(k) for k in
@@ -75,7 +81,8 @@ def invalidate(item: dict) -> list[str]:
     if catbox is not None:
         catbox.invalidate_url_cache(token)
     root = Path(config.SPORE_MEDIA_PATH)
-    paths = [root / '.fsh' / (token + '.fsh')]
+    paths = [root / '.fsh' / (token + '.fsh'),
+             root / '.fsh' / (token + '.fsh.identity.json')]
     source = item.get('strm_path')
     if source:
         source = Path(source)

@@ -15,10 +15,10 @@ import request_execution_plans as plans
 import request_plan_refresh as refresh
 from test_request_execution_plans import env, digest
 
-FIXTURE=Path(__file__).parent/'fixtures/destination-fence-model-v26-release-publication.json'
-FIXTURE_SHA='ccc368bf3e926b8e2c60384d8f758257d4ba3c8e08364db87f25a409da678dee'
-INVENTORY=FIXTURE.with_name('destination-path-inventory-v26-release-publication.json')
-INVENTORY_SHA='41b3406bc00f4897a774250378ee50dde86d0bc6f16b7f168953273e0956f022'
+FIXTURE=Path(__file__).parent/'fixtures/destination-fence-model-v27-fsh-binding.json'
+FIXTURE_SHA='cab357cbd28d047a9cf8bc279af6ecd7228a41399a93895ad45644858f078cf8'
+INVENTORY=FIXTURE.with_name('destination-path-inventory-v27-fsh-binding.json')
+INVENTORY_SHA='78cfa824a70dce9f06a8e13a16af034f6d55acaf830fa4a1e6bf9b8d10d72de5'
 MODEL=json.loads(FIXTURE.read_text())
 MEMBERS=[(kind,member) for kind in ('writer','reader') for member in MODEL[kind+'s']]
 
@@ -88,7 +88,7 @@ def test_source_inventory_has_actual_unfenced_writers_and_reader_unknowns(case):
     assert all(not x['runtime_authority_complete'] for x in inventory['reader_domains'])
     for item in inventory['audited_python_files']+[pin for x in inventory['writer_groups']+inventory['reader_domains'] for pin in x['source_files']]:
         assert hashlib.sha256((source/item['path']).read_bytes()).hexdigest()==item['sha256']
-    assert len(inventory['audited_python_files'])==113 and len(inventory['static_sink_calls'])==183
+    assert len(inventory['audited_python_files'])==113 and len(inventory['static_sink_calls'])==186
     from tools.source_inventory import sink_calls
     assert inventory['static_sink_calls']==sink_calls(source, [x['path'] for x in inventory['audited_python_files']])
     assert inventory['omitted_runtime_domains']
@@ -769,9 +769,19 @@ def test_release_metadata_inventory_preserves_limits_and_names_new_sink():
 
 def test_current_release_inventory_joins_merged_main():
     parent=INVENTORY.with_name('destination-path-inventory-v25-season-pack-width.json')
-    before=json.loads(parent.read_bytes());current=json.loads(INVENTORY.read_bytes())
+    before=json.loads(parent.read_bytes());current=json.loads(INVENTORY.with_name('destination-path-inventory-v26-release-publication.json').read_bytes())
     assert current['parent_inventory_sha256']==hashlib.sha256(parent.read_bytes()).hexdigest()
     assert current['added_audited_paths']==['spore_metadata.py']
     assert {x['path'] for x in current['reviewed_source_changes']}=={'app.py','catbox.py','db.py','mp4_faststart.py','strm_generator.py'}
+    for key in ['omitted_runtime_domains','required_before_live_authority','runtime_completeness','source_search_is_completeness_proof','model_qualification_only']:
+        assert current[key]==before[key]
+
+
+def test_fsh_binding_inventory_keeps_prior_scope_and_exact_parent():
+    parent=INVENTORY.with_name('destination-path-inventory-v26-release-publication.json')
+    before=json.loads(parent.read_bytes());current=json.loads(INVENTORY.read_bytes())
+    assert current['parent_inventory_sha256']==hashlib.sha256(parent.read_bytes()).hexdigest()
+    assert current['added_audited_paths']==[]
+    assert {x['path'] for x in current['reviewed_source_changes']}=={'app.py','mp4_faststart.py','spore_metadata.py'}
     for key in ['omitted_runtime_domains','required_before_live_authority','runtime_completeness','source_search_is_completeness_proof','model_qualification_only']:
         assert current[key]==before[key]

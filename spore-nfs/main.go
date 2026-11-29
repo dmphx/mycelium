@@ -1068,6 +1068,7 @@ type fshMeta struct {
 	cdnSize     int64 // real size of the full title, from the .fsh preamble
 	ok          bool
 	fetched     time.Time
+	file        os.FileInfo // exact file supplying this preamble and header
 }
 
 var (
@@ -1079,15 +1080,21 @@ const fshMissTTL = 2 * time.Minute
 
 func fshPath(token string) string { return filepath.Join(fshRoot, token+".fsh") }
 
-// fshMetaFor locates the cached moov header for a token. Hits are cached
-// forever (a .fsh is immutable once atomically written); misses are re-checked
-// after fshMissTTL because a title's .fsh may be built later (on first real
-// playback), after which its moov reads should go fast too.
+// Release swaps retire and replace token files. Validate every cached result
+// against the file identity; a positive result must never outlive its file.
+func sameFshFile(a, b os.FileInfo) bool {
+	return a != nil && b != nil && os.SameFile(a, b) &&
+		a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
+}
+
 func fshMetaFor(token string) fshMeta {
 	fshMetaMu.RLock()
 	m, ok := fshMetaCache[token]
 	fshMetaMu.RUnlock()
-	if ok && (m.ok || time.Since(m.fetched) < fshMissTTL) {
+	current, err := os.Stat(fshPath(token))
+	unchanged := (err == nil && sameFshFile(m.file, current)) ||
+		(os.IsNotExist(err) && m.file == nil)
+	if ok && unchanged && (m.ok || time.Since(m.fetched) < fshMissTTL) {
 		return m
 	}
 	m = readFshMeta(token)
@@ -1100,15 +1107,15 @@ func fshMetaFor(token string) fshMeta {
 
 func readFshMeta(token string) fshMeta {
 	fp := fshPath(token)
-	st, err := os.Stat(fp)
-	if err != nil {
-		return fshMeta{}
-	}
 	f, err := os.Open(fp)
 	if err != nil {
 		return fshMeta{}
 	}
 	defer f.Close()
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() {
+		return fshMeta{}
+	}
 	var pre [24]byte
 	if _, err := io.ReadFull(f, pre[:]); err != nil {
 		return fshMeta{}
@@ -1117,7 +1124,7 @@ func readFshMeta(token string) fshMeta {
 	moovSize := int64(binary.BigEndian.Uint64(pre[8:16]))
 	cdnSize := int64(binary.BigEndian.Uint64(pre[16:24]))
 	if ftypSize < 0 || moovSize <= 0 || cdnSize <= 0 {
-		return fshMeta{} // sentinel (MKV / already-fast): no cached moov to serve
+		return fshMeta{file: st} // sentinel: no cached moov to serve
 	}
 	headerSize := ftypSize + moovSize
 	headerStart := st.Size() - headerSize
@@ -1126,7 +1133,7 @@ func readFshMeta(token string) fshMeta {
 	if headerStart != 24 && headerStart != 32 {
 		return fshMeta{}
 	}
-	return fshMeta{headerStart: headerStart, headerSize: headerSize, cdnSize: cdnSize, ok: true}
+	return fshMeta{headerStart: headerStart, headerSize: headerSize, cdnSize: cdnSize, ok: true, file: st}
 }
 
 // fshHeaderRead serves [offset, offset+want) of the virtual moov-first file from
@@ -1148,6 +1155,10 @@ func fshHeaderRead(token string, m fshMeta, offset, want int64) ([]byte, error) 
 		return nil, err
 	}
 	defer f.Close()
+	st, err := f.Stat()
+	if err != nil || !sameFshFile(m.file, st) {
+		return nil, fmt.Errorf("FSH changed before header read")
+	}
 	buf := make([]byte, n)
 	got, err := f.ReadAt(buf, m.headerStart+offset)
 	if err != nil && err != io.EOF {
