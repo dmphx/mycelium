@@ -143,13 +143,31 @@ def _is_scan_burst(token: str) -> bool:
         return len(_recent_tokens) >= _SCAN_DISTINCT_THRESHOLD
 
 
-def _token_lock(token: str) -> threading.Lock:
-    with _token_locks_lock:
-        lock = _token_locks.get(token)
-        if lock is None:
-            lock = threading.Lock()
-            _token_locks[token] = lock
-        return lock
+def _token_lock(token: str) -> threading.RLock:
+    # Global order: shared release lock, then short cache/SQLite locks. Never
+    # acquire another token's release lock while holding this one. Materialize,
+    # metadata writers and header builders use the SAME reentrant lock.
+    import spore_metadata
+    return spore_metadata.token_lock(token)
+
+
+def materialize_bound(token: str) -> tuple[str | None, tuple | None]:
+    """Resolve the URL and its release identity in one release-lock interval."""
+    import spore_metadata
+    # Rejected public keys must not allocate an immortal release lock. The
+    # second lookup closes removal/replacement between admission and locking.
+    if not isinstance(db.get_virtual_item(token), dict):
+        return None, None
+    with _token_lock(token):
+        if not isinstance(db.get_virtual_item(token), dict):
+            return None, None
+        url = materialize(token)
+        if not url:
+            return None, None
+        item = db.get_virtual_item(token)
+        if not isinstance(item, dict):
+            raise ValueError('materialized release is unknown')
+        return url, spore_metadata.release_identity(item)
 
 
 def _content_key(item: dict) -> str | None:

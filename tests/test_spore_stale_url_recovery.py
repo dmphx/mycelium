@@ -71,6 +71,21 @@ FRESH = "https://cdn.test/fresh"
 SIZE = 128 * 1024
 
 
+@pytest.fixture(autouse=True)
+def _stable_source_release(monkeypatch):
+    # The real builder now joins its captured release to the current DB row.
+    # These byte-fetch tests use a stable synthetic row, not a MagicMock id.
+    monkeypatch.setitem(sys.modules, 'db', app_mod.db)
+    # The bound resolver uses Catbox's imported DB module too. Both seams
+    # must see the same synthetic release; neither may open a real test DB.
+    monkeypatch.setattr(catbox, 'db', app_mod.db)
+    monkeypatch.setattr(app_mod.db, 'get_virtual_item', lambda token: {
+        'token': token, 'info_hash': 'a' * 40, 'file_id': 1,
+        'protocol': 'torrent', 'debrid_provider': 'torbox',
+        'rd_id': None, 'usenet_id': None,
+    })
+
+
 @pytest.fixture()
 def client():
     return app_mod.app.test_client()
@@ -238,7 +253,7 @@ def real_builder(monkeypatch, tmp_path):
     _real_fs.init(tmp_path)
     monkeypatch.setattr(app_mod.enrichment, "local_stream_path", lambda token: None)
     monkeypatch.setattr(app_mod, "_enqueue_flip", lambda token: None)
-    monkeypatch.setattr(app_mod, "_spore_source_key", lambda token: token)
+    monkeypatch.setattr(app_mod, "_spore_source_key", lambda token, *identity: token)
     # Tracks already probed, so a finished build never shells out to ffprobe.
     monkeypatch.setattr(app_mod.db, "load_spore_tracks",
                         lambda token: {"preferred_audio_idx": 0})
