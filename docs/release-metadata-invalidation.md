@@ -57,3 +57,8 @@ string alone is never a binding. Stale, unbound, legacy, expired and missing
 entries use the locked path and its known-row revalidation. Short cache locks
 are released before DB reads or waiting for a release owner. Cache sweeping
 accepts both the old tuple shapes and the new bound entry shape.
+
+Cold file-size entries also use the captured full release key. A hash or file
+selection change cannot reuse the previous Content-Length/range bounds even
+when a new header build fails. Old size entries expire normally; no file or
+media deletion is involved.
