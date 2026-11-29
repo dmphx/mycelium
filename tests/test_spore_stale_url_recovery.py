@@ -180,7 +180,7 @@ def test_warm_path_429_does_not_reresolve(client, harness, monkeypatch):
 def test_cold_path_dead_url_invalidates_then_retries_fresh(client, harness, monkeypatch):
     calls, _ = harness
     monkeypatch.setattr(mp4_faststart, "load", lambda token: None)
-    app_mod._spore_cold_sizes["coldtok400"] = SIZE
+    app_mod._spore_cold_sizes[app_mod._spore_source_key("coldtok400")] = SIZE
 
     def fake_fetch(url, start, end, **kwargs):
         if url == STALE:
@@ -199,7 +199,7 @@ def test_cold_path_dead_url_invalidates_then_retries_fresh(client, harness, monk
 def test_cold_path_429_does_not_reresolve(client, harness, monkeypatch):
     calls, _ = harness
     monkeypatch.setattr(mp4_faststart, "load", lambda token: None)
-    app_mod._spore_cold_sizes["coldtok429"] = SIZE
+    app_mod._spore_cold_sizes[app_mod._spore_source_key("coldtok429")] = SIZE
 
     def fake_fetch(url, start, end, **kwargs):
         raise SporeFetchError("CDN rate-limited (429)", status=429, retry_after=6)
@@ -322,9 +322,9 @@ def test_failed_cold_build_self_heals_without_restart(client, real_builder):
     first.close()
     assert first.status_code == 502
     assert _real_fs.load(tok) is None
-    assert tok not in app_mod._spore_cold_sizes
+    assert app_mod._spore_source_key(tok) not in app_mod._spore_cold_sizes
     # The in-process state that used to stick until a restart.
-    app_mod._spore_cold_sizes[tok] = 2250
+    app_mod._spore_cold_sizes[app_mod._spore_source_key(tok)] = 2250
     # 4-5: the link can be re-resolved again. The next request serves the real
     # size straight away, inside the build's failure backoff.
     state["recover"] = True
@@ -333,7 +333,7 @@ def test_failed_cold_build_self_heals_without_restart(client, real_builder):
     assert second.headers["Content-Range"] == f"bytes 0-4095/{SIZE}"
     assert second.data == media[:4096]
     second.close()
-    assert app_mod._spore_cold_sizes[tok] == SIZE
+    assert app_mod._spore_cold_sizes[app_mod._spore_source_key(tok)] == SIZE
     # Once the backoff lapses the header builds too, still without a restart.
     _wait_for_builders()
     app_mod._spore_build_failed.clear()
@@ -519,3 +519,36 @@ def test_flip_rescan_queues_a_guarded_scan_and_never_refreshes_plex(monkeypatch)
     assert marked == [strm]
     assert called == []
 
+
+
+@pytest.mark.parametrize('change', ['hash', 'file'])
+def test_cold_size_cache_does_not_cross_release_identity(client, harness, monkeypatch, change):
+    token = 'cold-size-swap-' + change
+    item = {'token': token, 'info_hash': 'a' * 40, 'file_id': 1,
+            'protocol': 'torrent', 'debrid_provider': 'torbox', 'rd_id': None, 'usenet_id': None}
+    monkeypatch.setattr(app_mod.db, 'get_virtual_item', lambda *a: dict(item))
+    monkeypatch.setattr(catbox, 'db', app_mod.db)
+    old_key = app_mod._spore_source_key(token)
+    # Include a legacy token-only entry as well as an old bound entry. Neither
+    # may supply Content-Length or range bounds for a replacement release.
+    app_mod._spore_cold_sizes[token] = SIZE
+    app_mod._spore_cold_sizes[old_key] = SIZE
+    if change == 'hash':
+        item['info_hash'] = 'b' * 40
+    else:
+        item['file_id'] = 2
+    new_key = app_mod._spore_source_key(token)
+    assert old_key != new_key
+    monkeypatch.setattr(mp4_faststart, 'load', lambda *a: None)
+    probes = []
+    new_size = 2 * SIZE
+    monkeypatch.setattr(mp4_faststart, 'probe_size', lambda url: probes.append(url) or new_size)
+    monkeypatch.setattr(mp4_faststart, 'fetch_range', lambda url, start, end, **kw: b'X' * (end-start+1))
+    response = client.get('/spore-stream/' + token, headers={'Range': 'bytes=0-' + str(new_size-1)})
+    body = response.get_data()
+    assert response.status_code == 206
+    assert response.headers['Content-Range'] == 'bytes 0-' + str(new_size-1) + '/' + str(new_size)
+    assert int(response.headers['Content-Length']) == new_size
+    assert len(body) == new_size and probes
+    assert app_mod._spore_cold_sizes[new_key] == new_size
+    assert app_mod._spore_cold_sizes[old_key] == SIZE

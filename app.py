@@ -1886,6 +1886,7 @@ import cachetools as _cachetools
 # distinct tokens; entries are cheap (int file_size) so 10k is generous.
 # A cold size only spares FFmpeg's seek burst a HEAD per Range request, so it is
 # short-lived and never decides whether a header build may run.
+# Keys bind the captured full release identity, never only the stable token.
 _spore_cold_sizes: "_cachetools.TTLCache[str, int]" = _cachetools.TTLCache(maxsize=10000, ttl=60)
 _spore_probing: set  = set()  # tokens with a header build or probe in flight
 _spore_probe_owners: dict = {}  # unique registration identity, protected by build lock
@@ -2336,7 +2337,7 @@ def spore_stream_proxy(token: str):
 
         # Remove cold size once .fsh is ready so next request uses warm path
         if mp4_faststart.load(token) is not None:
-            _spore_cold_sizes.pop(token, None)
+            _spore_cold_sizes.pop(source_identity, None)
 
         return resp
 
@@ -2345,7 +2346,7 @@ def spore_stream_proxy(token: str):
         # so FFmpeg doesn't stall. Only a validated HEAD sets the size; a retired
         # link is re-resolved once, as _fetch_chunk does, rather than serving its
         # error body's length as the file.
-        file_size = _spore_cold_sizes.get(token, 0)
+        file_size = _spore_cold_sizes.get(source_identity, 0)
         if file_size < mp4_faststart.MIN_MEDIA_BYTES:
             try:
                 file_size = mp4_faststart.probe_size(cdn_url)
@@ -2364,7 +2365,7 @@ def spore_stream_proxy(token: str):
                 except Exception as exc:
                     log.warning("spore-stream: HEAD failed for cold token=%s: %s", token, exc)
                     abort(502)
-            _spore_cold_sizes[token] = file_size
+            _spore_cold_sizes[source_identity] = file_size
 
         return _cold_proxy_response(file_size)
 
@@ -2381,11 +2382,11 @@ def spore_stream_proxy(token: str):
             log.info("spore-stream: token=%s triggering background probe", token)
         if info["ftyp_size"] == 0:
             log.info("spore-stream: token=%s non-MP4 sentinel, shared proxy", token)
-            _spore_cold_sizes[token] = info["cdn_size"]
+            _spore_cold_sizes[source_identity] = info["cdn_size"]
             return _cold_proxy_response(info["cdn_size"])
         # Already fast-start MP4: proxy bytes; Plex stores our URL not the CDN URL.
         log.info("spore-stream: token=%s already fast-start MP4, proxying bytes", token)
-        _spore_cold_sizes[token] = info["cdn_size"]
+        _spore_cold_sizes[source_identity] = info["cdn_size"]
         return _cold_proxy_response(info["cdn_size"])
 
     file_size = info["cdn_size"]

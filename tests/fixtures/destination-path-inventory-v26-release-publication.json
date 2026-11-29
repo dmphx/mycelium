@@ -7,7 +7,7 @@
       "source_files": [
         {
           "path": "app.py",
-          "sha256": "dedff714989cb805112ebe567da6e1972f33a2b63e357e4afa358a2941dc3bdd"
+          "sha256": "a56f407da7f9952a06eea16aec019ed55b2454ac5bcb9a6317cec0cb857b4160"
         },
         {
           "path": "seerr_compat.py",
@@ -228,7 +228,7 @@
       "source_files": [
         {
           "path": "app.py",
-          "sha256": "dedff714989cb805112ebe567da6e1972f33a2b63e357e4afa358a2941dc3bdd"
+          "sha256": "a56f407da7f9952a06eea16aec019ed55b2454ac5bcb9a6317cec0cb857b4160"
         },
         {
           "path": "catbox.py",
@@ -324,7 +324,7 @@
   "audited_python_files": [
     {
       "path": "app.py",
-      "sha256": "dedff714989cb805112ebe567da6e1972f33a2b63e357e4afa358a2941dc3bdd"
+      "sha256": "a56f407da7f9952a06eea16aec019ed55b2454ac5bcb9a6317cec0cb857b4160"
     },
     {
       "path": "app_cache.py",
@@ -778,19 +778,19 @@
   "static_sink_calls": [
     {
       "path": "app.py",
-      "line": 3256,
+      "line": 3257,
       "function": "_kick_off_processing",
       "call": "db.upsert_monitored_series"
     },
     {
       "path": "app.py",
-      "line": 4140,
+      "line": 4141,
       "function": "_spa_index",
       "call": "html.replace"
     },
     {
       "path": "app.py",
-      "line": 4144,
+      "line": 4145,
       "function": "_spa_index",
       "call": "html.replace"
     },
@@ -1896,7 +1896,7 @@
     {
       "path": "app.py",
       "old_sha256": "99f272725b98b01e92eda8683bd6f45167d2f260aaf4ba481708e806c0651e7b",
-      "new_sha256": "dedff714989cb805112ebe567da6e1972f33a2b63e357e4afa358a2941dc3bdd"
+      "new_sha256": "a56f407da7f9952a06eea16aec019ed55b2454ac5bcb9a6317cec0cb857b4160"
     },
     {
       "path": "catbox.py",
@@ -1929,5 +1929,5 @@
   "selection_review_scope": "Strict selected-file episode-title proof, immutable VI proof binding and separate exact-run selection outcomes. No runtime writer/reader completeness or live destination authority is claimed.",
   "proof_reader_scope": "Source observations only: proof-bound Spore cache/preload/size, stored-id validation, finite provider failure and retention. All omitted runtime domains and UNPROVED completeness remain.",
   "progress_review_scope": "Persist server offset progress for historical quiet period; live and unknown session safety retained; no complete runtime fence claim.",
-  "release_metadata_scope": "Exact token metadata invalidation with shared reentrant lock, active release revalidation after callbacks and before publication, captured full-identity range keys, guarded preload URL publication and unknown-token refusal. In-process source observations only; external writer fencing unproved. Full-release/proof-bound immutable URL entries permit a validated nonblocking hot read; stale/legacy/unknown/miss paths retain shared-lock admission."
+  "release_metadata_scope": "Exact token metadata invalidation with shared reentrant lock, active release revalidation after callbacks and before publication, captured full-identity range keys, guarded preload URL publication and unknown-token refusal. In-process source observations only; external writer fencing unproved. Full-release/proof-bound immutable URL entries permit a validated nonblocking hot read; stale/legacy/unknown/miss paths retain shared-lock admission. Cold-size cache keys bind the captured full release identity, preventing old range/length reuse after a source swap."
 }
