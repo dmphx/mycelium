@@ -627,3 +627,121 @@ def test_bound_cache_rechecks_row_after_reading_entry(world, monkeypatch):
     monkeypatch.setattr(db, 'get_virtual_item', lambda *a: next(answers))
     monkeypatch.setattr(catbox, 'materialize', lambda *a: 'https://cdn.test/B')
     assert catbox.materialize_bound('key') == ('https://cdn.test/B', metadata.release_identity(changed))
+
+
+def _fsh_fixture(world, monkeypatch):
+    import struct
+    db, tmp = world
+    db.insert_virtual_item('fsh-key', 'A', 'mA', 'title', 'movie', file_id=3)
+    spec = importlib.util.spec_from_file_location('release_bound_fsh', ROOT / 'mp4_faststart.py')
+    fs = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(fs)
+    monkeypatch.setitem(sys.modules, 'mp4_faststart', fs)
+    fs.init(Path(config.SPORE_MEDIA_PATH) / '.fsh')
+    monkeypatch.setattr(fs, 'probe_size', lambda url: 131072 if url.endswith('/B') else 524288)
+    # MKV magic exercises the actual redirect-sentinel builder, not a fake load.
+    monkeypatch.setattr(fs, '_get', lambda url, start, end, **kw:
+                        bytes.fromhex('1a45dfa3000000000000000000000000')[:end-start+1])
+    return db, fs, metadata.release_identity(db.get_virtual_item('fsh-key'))
+
+
+def test_actual_http_fsh_aba_never_persists_intermediate_header_size(world, monkeypatch):
+    import catbox
+    import cachetools
+    import logging
+    import re
+    from flask import Flask, request, abort, Response, stream_with_context, send_file
+    import spore_readthrough
+    db, fs, identity_a = _fsh_fixture(world, monkeypatch)
+    monkeypatch.setattr(catbox, 'db', db)
+    monkeypatch.setattr(catbox, '_record_playback_touch', lambda *a: None)
+    catbox._cache_put('fsh-key', 'https://cdn.test/A')
+    original, first = fs.load, [True]
+    def interleave(token):
+        if not first[0]:
+            return original(token)
+        first[0] = False
+        db.update_virtual_item_upgrade(token, 'B', 'mB', None, None)
+        with metadata.guarded_release(token):
+            assert fs.build_and_cache('https://cdn.test/B', token)
+        info_b = original(token)
+        assert info_b['cdn_size'] == 131072
+        db.update_virtual_item_upgrade(token, 'A', 'mA', None, None)
+        db.update_virtual_file_id(token, 3)
+        assert metadata.release_identity(db.get_virtual_item(token)) == identity_a
+        return info_b
+    monkeypatch.setattr(fs, 'load', interleave)
+    monkeypatch.setattr(fs, 'fetch_range', lambda url, start, end, **kw: b'A' * (end-start+1))
+    app = Flask('actual-fsh-aba')
+    tree = ast.parse((ROOT / 'app.py').read_bytes())
+    names = {'_parse_byte_range', '_spore_source_key', 'spore_stream_proxy'}
+    funcs = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names]
+    ns = dict(app=app, request=request, abort=abort, Response=Response,
+              stream_with_context=stream_with_context, send_file=send_file,
+              threading=threading, re=re, db=db, catbox=catbox,
+              enrichment=types.SimpleNamespace(local_stream_path=lambda t: None),
+              _enqueue_flip=lambda t: None, _spore_build_lock=threading.Lock(),
+              _spore_cold_sizes=cachetools.TTLCache(maxsize=10000, ttl=60),
+              _spore_probing={'fsh-key'}, _spore_probe_owners={},
+              _spore_build_failed=cachetools.TTLCache(maxsize=10000, ttl=30),
+              _SPORE_CHUNK=16 << 20, spore_readthrough=spore_readthrough,
+              log=logging.getLogger('actual-fsh-aba'))
+    exec(compile(ast.Module(body=funcs, type_ignores=[]), 'actual-HTTP-route', 'exec'), ns)
+    with app.test_client() as client:
+        response = client.get('/spore-stream/fsh-key', headers={'Range': 'bytes=0-15'})
+        assert response.status_code == 206
+        assert response.headers['Content-Range'] == 'bytes 0-15/524288'
+        assert response.get_data() == b'A' * 16
+    assert ns['_spore_cold_sizes'][metadata.source_key('fsh-key', identity_a)] == 524288
+    assert not fs._cache_path('fsh-key').exists()
+
+
+@pytest.mark.parametrize('damage', ['none', 'missing', 'bytes', 'hash', 'token', 'identity', 'malformed', 'duplicate'])
+def test_loaded_fsh_proof_joins_actual_bytes_and_full_identity(world, monkeypatch, damage):
+    db, fs, identity = _fsh_fixture(world, monkeypatch)
+    with metadata.guarded_release('fsh-key'):
+        assert fs.build_and_cache('https://cdn.test/A', 'fsh-key')
+    path, proof_path = fs._cache_path('fsh-key'), fs._identity_path('fsh-key')
+    proof = json.loads(proof_path.read_bytes())
+    if damage == 'missing':
+        proof_path.unlink()
+    elif damage == 'bytes':
+        path.write_bytes(path.read_bytes() + b'changed')
+    elif damage in {'hash', 'token', 'identity'}:
+        if damage == 'hash':
+            proof['sha256'] = '0' * 64
+        elif damage == 'token':
+            proof['token'] = 'other-key'
+        else:
+            proof['release_identity'][3] = 'different-provider'
+        proof_path.write_text(json.dumps(proof))
+    elif damage == 'malformed':
+        proof_path.write_text('{')
+    elif damage == 'duplicate':
+        proof_path.write_text('{"token":"foreign",' + proof_path.read_text()[1:])
+    assert (fs.load_bound('fsh-key', identity) is not None) == (damage == 'none')
+
+
+def test_bound_build_preserves_unproved_legacy_fsh_then_rebuilds(world, monkeypatch):
+    import struct
+    db, fs, identity = _fsh_fixture(world, monkeypatch)
+    path = fs._cache_path('fsh-key')
+    legacy = struct.pack('>QQQQ', 0, 0, 999999, 0)
+    path.write_bytes(legacy)
+    assert fs.load_bound('fsh-key', identity) is None
+    with metadata.guarded_release('fsh-key'):
+        assert fs.build_and_cache('https://cdn.test/A', 'fsh-key')
+    assert fs.load_bound('fsh-key', identity)['cdn_size'] == 524288
+    assert [p.read_bytes() for p in (path.parent / '.retired').glob('*/*.fsh')] == [legacy]
+
+
+def test_release_swap_preserves_and_invalidates_fsh_identity_proof(world, monkeypatch):
+    db, fs, identity = _fsh_fixture(world, monkeypatch)
+    with metadata.guarded_release('fsh-key'):
+        assert fs.build_and_cache('https://cdn.test/A', 'fsh-key')
+    proof = fs._identity_path('fsh-key').read_bytes()
+    db.update_virtual_item_upgrade('fsh-key', 'B', 'mB', None, None)
+    assert not fs._cache_path('fsh-key').exists()
+    assert not fs._identity_path('fsh-key').exists()
+    assert any(p.read_bytes() == proof for p in
+               (Path(config.SPORE_MEDIA_PATH) / '.release-invalidations').glob('*/*.json'))

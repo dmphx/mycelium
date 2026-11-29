@@ -23,9 +23,12 @@ stco/co64 delta: +moov_size  (mdat shifted right by moov_size in virtual file)
 from __future__ import annotations
 
 import logging
+import hashlib
+import json
 import struct
 import threading
 import time
+import uuid
 from pathlib import Path
 
 import requests as req_lib
@@ -119,6 +122,68 @@ def init(cache_dir: str | Path) -> None:
 def _cache_path(token: str) -> Path:
     assert _CACHE_DIR is not None, "mp4_faststart.init() not called"
     return _CACHE_DIR / f"{token}.fsh"
+
+
+def _identity_path(token: str) -> Path:
+    return _cache_path(token).with_suffix('.fsh.identity.json')
+
+
+def _preserve_unbound_cache(token: str) -> None:
+    """Retire only owned exact-key cache files; never overwrite legacy bytes."""
+    paths = (_cache_path(token), _identity_path(token))
+    for path in paths:
+        if any(p.is_symlink() for p in path.parents):
+            raise ValueError('symlinked FSH cache parent')
+    present = [p for p in paths if spore_metadata._regular(p)]
+    if not present:
+        return
+    retired = _CACHE_DIR / '.retired'
+    if retired.is_symlink():
+        raise ValueError('symlinked FSH retirement directory')
+    retired.mkdir(mode=0o700, exist_ok=True)
+    dest = retired / (token + '-' + uuid.uuid4().hex)
+    dest.mkdir(mode=0o700)
+    for path in present:
+        path.rename(dest / path.name)
+
+
+def _loaded_identity(token: str, raw: bytes) -> tuple | None:
+    """Join the bytes actually read to the identity written by their builder.
+
+    The sidecar keeps the existing Go/legacy FSH byte layout. Interrupted pair
+    publication, swapped files and legacy headers all refuse bound admission.
+    """
+    try:
+        with _identity_path(token).open('rb') as f:
+            proof = f.read(4097)
+        if len(proof) > 4096:
+            return None
+        def unique(pairs):
+            result = {}
+            for key, value in pairs:
+                if key in result:
+                    raise ValueError('duplicate FSH identity field')
+                result[key] = value
+            return result
+        value = json.loads(proof, object_pairs_hook=unique)
+        identity = value['release_identity']
+        if (set(value) != {'version', 'token', 'sha256', 'release_identity'}
+                or value['version'] != 1 or value['token'] != token
+                or value['sha256'] != hashlib.sha256(raw).hexdigest()
+                or not isinstance(identity, list) or len(identity) != 6
+                or any(v is not None and type(v) not in (str, int) for v in identity)):
+            return None
+        return tuple(identity)
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def load_bound(token: str, expected: tuple) -> dict | None:
+    """Return only headers whose own bytes carry the captured full identity."""
+    if not isinstance(expected, tuple) or len(expected) != 6:
+        return None
+    info = load(token)
+    return info if info is not None and info.get('release_identity') == expected else None
 
 
 # ── Box parsing ───────────────────────────────────────────────────────────────
@@ -451,10 +516,14 @@ def _build_once(cdn_url: str, token: str, source_key: str | None,
     regardless of its position. Records a failed CDN status in `failure`."""
     path = _cache_path(token)
     with _token_lock(token):
-        if path.exists():
-            return True
-
         try:
+            identity = spore_metadata.active_identity(token)
+            if path.exists():
+                if identity is None or load_bound(token, identity) is not None:
+                    return True
+                _preserve_unbound_cache(token)
+            elif _identity_path(token).exists():
+                _preserve_unbound_cache(token)
             cdn_size = probe_size(cdn_url)
             spore_metadata.assert_current(token)
 
@@ -487,6 +556,16 @@ def _build_once(cdn_url: str, token: str, source_key: str | None,
                 spore_metadata.assert_current(token)
                 tmp = dest.with_suffix(".tmp")
                 tmp.write_bytes(data)
+                if identity is not None:
+                    proof = _identity_path(token)
+                    proof_tmp = proof.with_suffix('.tmp')
+                    proof_tmp.write_text(json.dumps({
+                        'version': 1, 'token': token,
+                        'release_identity': identity,
+                        'sha256': hashlib.sha256(data).hexdigest(),
+                    }, separators=(',', ':')))
+                    spore_metadata.assert_current(token)
+                    proof_tmp.replace(proof)
                 spore_metadata.assert_current(token)
                 tmp.replace(dest)
 
@@ -592,6 +671,7 @@ def load(token: str) -> dict | None:
             "header":       header,
             "header_size":  len(header),
             "already_fast": moov_size == 0,
+            "release_identity": _loaded_identity(token, raw),
         }
     except Exception as exc:
         log.warning("FastStart: load failed for %s: %s", token, exc)
@@ -635,7 +715,8 @@ def load_meta(token: str) -> dict | None:
 def extract_codec_private(token: str) -> bytes | None:
     """Extract HEVC (hvcC) or AVC (avcC) decoder config bytes from the cached moov.
     Returns the box payload (without 8-byte header), or None if not found."""
-    info = load(token)
+    identity = spore_metadata.active_identity(token)
+    info = load_bound(token, identity) if identity is not None else load(token)
     if not info:
         return None
     moov = info["header"][info["ftyp_size"]:]

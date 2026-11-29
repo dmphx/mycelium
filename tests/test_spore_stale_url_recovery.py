@@ -104,6 +104,10 @@ def harness(monkeypatch):
     # These tests isolate byte-fetch recovery, not the header builder.
     monkeypatch.setattr(mp4_faststart, "build_and_cache", lambda *a, **k: False)
     monkeypatch.setattr(mp4_faststart, "MIN_MEDIA_BYTES", _real_fs.MIN_MEDIA_BYTES)
+    # These tests replace load() with synthetic, already-qualified metadata.
+    # Production load_bound byte/identity admission is tested with real FSHs
+    # and SQLite in test_release_metadata_invalidation.py.
+    monkeypatch.setattr(mp4_faststart, "load_bound", lambda token, expected: mp4_faststart.load(token))
 
     def fake_materialize(token, allow_readd=None, **kwargs):
         calls.append("materialize")

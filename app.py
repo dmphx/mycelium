@@ -2098,7 +2098,7 @@ def spore_stream_proxy(token: str):
     # burst (e.g. the preload) can't pile up and hang mycelium.
     _enqueue_flip(token)
 
-    info = mp4_faststart.load(token)
+    info = mp4_faststart.load_bound(token, release_snapshot)
 
     cdn_url = url
 
@@ -2207,7 +2207,7 @@ def spore_stream_proxy(token: str):
         # one another request already started, falls through to the cold proxy.
         built = _start_build()
         if built is not None and built.wait(5.0):
-            info = mp4_faststart.load(token)
+            info = mp4_faststart.load_bound(token, release_snapshot)
             if info is not None:
                 log.info("spore-stream: token=%s warmed synchronously (%.1fs)",
                          token, _t.monotonic() - started)
@@ -2336,7 +2336,7 @@ def spore_stream_proxy(token: str):
                  token, r_start, r_end, file_size, ua)
 
         # Remove cold size once .fsh is ready so next request uses warm path
-        if mp4_faststart.load(token) is not None:
+        if mp4_faststart.load_bound(token, release_snapshot) is not None:
             _spore_cold_sizes.pop(source_identity, None)
 
         return resp
