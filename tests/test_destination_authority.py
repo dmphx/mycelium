@@ -15,10 +15,10 @@ import request_execution_plans as plans
 import request_plan_refresh as refresh
 from test_request_execution_plans import env, digest
 
-FIXTURE=Path(__file__).parent/'fixtures/destination-fence-model-v22-episode-proof-readers.json'
-FIXTURE_SHA='b36b22ebf1f3e480c731ba88606b963df693dfd3c06b93688f5dd7675f56dedf'
-INVENTORY=FIXTURE.with_name('destination-path-inventory-v22-episode-proof-readers.json')
-INVENTORY_SHA='1f58d9fee03e549ded2a7fb01fea4c111ece421a9feb9d26af4d9f4fcaf38410'
+FIXTURE=Path(__file__).parent/'fixtures/destination-fence-model-v24-playback-progress.json'
+FIXTURE_SHA='b79bb8f28ffa82b3a110e7ec22fec48386627354cc65a315c44f2a4af6033a4b'
+INVENTORY=FIXTURE.with_name('destination-path-inventory-v24-playback-progress.json')
+INVENTORY_SHA='52d3e43b400bc062e322e034529cebc4da467fc3f8904cb6a988278c442ea6b0'
 MODEL=json.loads(FIXTURE.read_text())
 MEMBERS=[(kind,member) for kind in ('writer','reader') for member in MODEL[kind+'s']]
 
@@ -719,7 +719,7 @@ def test_episode_selection_inventory_adds_only_its_explicit_source_observation()
 
 def test_proof_reader_inventory_changes_only_explicit_source_hashes():
     prior_path=INVENTORY.with_name('destination-path-inventory-v21-episode-selection.json')
-    prior=json.loads(prior_path.read_text());current=json.loads(INVENTORY.read_text())
+    prior=json.loads(prior_path.read_text());current=json.loads(INVENTORY.with_name('destination-path-inventory-v22-episode-proof-readers.json').read_text())
     before={r['path']:r['sha256'] for r in prior['audited_python_files']}
     after={r['path']:r['sha256'] for r in current['audited_python_files']}
     assert before.keys()==after.keys() and current['added_audited_paths']==[]
@@ -727,3 +727,15 @@ def test_proof_reader_inventory_changes_only_explicit_source_hashes():
     assert current['parent_inventory_sha256']==hashlib.sha256(prior_path.read_bytes()).hexdigest()
     for key in ['omitted_runtime_domains','required_before_live_authority','runtime_completeness','source_search_is_completeness_proof','model_qualification_only']:
         assert current[key]==prior[key]
+
+
+def test_playback_progress_inventory_keeps_the_same_writer_scope():
+    parent=INVENTORY.with_name('destination-path-inventory-v22-episode-proof-readers.json')
+    before=json.loads(parent.read_bytes());after=json.loads(INVENTORY.read_bytes())
+    assert after['parent_inventory_sha256']==hashlib.sha256(parent.read_bytes()).hexdigest()
+    assert after['added_audited_paths']==[]
+    assert {r['path'] for r in after['reviewed_source_changes']}=={'db.py','enrichment.py','playback_guard.py'}
+    strip=lambda rows:[{k:v for k,v in row.items() if k!='line'} for row in rows]
+    assert strip(after['static_sink_calls'])==strip(before['static_sink_calls'])
+    for key in ['omitted_runtime_domains','required_before_live_authority','runtime_completeness','source_search_is_completeness_proof','model_qualification_only']:
+        assert after[key]==before[key]

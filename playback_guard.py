@@ -40,6 +40,11 @@ def _plex_active() -> bool | None:
         if resp.status_code != 200:
             return None
         root = ET.fromstring(resp.content)
+        if root.tag != 'MediaContainer':
+            return None
+        declared_size = root.get('size')
+        if declared_size is None or int(declared_size) != len(root):
+            return None
         for node in root:
             player = next(
                 (child for child in node if child.tag == "Player"), None
@@ -48,8 +53,9 @@ def _plex_active() -> bool | None:
                 "playing", "paused", "buffering",
             }:
                 return True
-        declared_size = root.get("size")
-        return int(declared_size) > 0 if declared_size is not None else None
+            # An unrecognised live session is not evidence of idle playback.
+            return None
+        return False
     except Exception as exc:
         log.debug("playback guard Plex query failed: %s", exc)
         return None
@@ -64,7 +70,7 @@ def _recent_play() -> bool | None:
 
 
 def active(force: bool = False) -> bool:
-    """Return true for playing, paused, buffering, or recently active media."""
+    """Protect live sessions and recent measured playback progress."""
     global _cached_active, _cached_until
     now = time.monotonic()
     with _lock:

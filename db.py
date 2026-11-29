@@ -196,6 +196,8 @@ CREATE TABLE IF NOT EXISTS plex_playback_events (
     token           TEXT,
     first_seen_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%S', 'now')),
     last_seen_at    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%S', 'now')),
+    last_view_offset_ms INTEGER,
+    last_progress_at TEXT,
     queued_at       TEXT
 );
 
@@ -601,6 +603,12 @@ def _migrate() -> None:
             "CREATE INDEX IF NOT EXISTS idx_enrichment_lease "
             "ON media_enrichment_queue(lease_expires_at)"
         )
+
+        playback_cols = {r['name'] for r in conn.execute('PRAGMA table_info(plex_playback_events)')}
+        for column, typedef in [('last_view_offset_ms', 'INTEGER'), ('last_progress_at', 'TEXT')]:
+            if column not in playback_cols:
+                conn.execute(f'ALTER TABLE plex_playback_events ADD COLUMN {column} {typedef}')
+        conn.execute('CREATE INDEX IF NOT EXISTS idx_plex_playback_progress ON plex_playback_events(last_progress_at DESC)')
 
         req_cols = {r["name"] for r in conn.execute("PRAGMA table_info(requests)")}
         if "tmdb_id" not in req_cols:
@@ -2482,23 +2490,25 @@ def find_virtual_item_by_plex_path(path: str) -> dict | None:
 
 def record_plex_playback_event(event_id: str, session_id: str, rating_key: str,
                                player_id: str | None,
-                               token: str | None) -> bool:
+                               token: str | None,
+                               view_offset_ms: int | None = None) -> bool:
     """Record an authoritative Plex session and return true until it is queued."""
     conn = _thread_conn()
     try:
         conn.execute("BEGIN IMMEDIATE")
+        offset = view_offset_ms if type(view_offset_ms) is int and 0 <= view_offset_ms <= 2**63 - 1 else None
         row = conn.execute(
-            "SELECT token, queued_at FROM plex_playback_events WHERE event_id=?",
+            "SELECT token, queued_at, last_view_offset_ms FROM plex_playback_events WHERE event_id=?",
             (event_id,),
         ).fetchone()
         if row is None:
             conn.execute(
                 """
                 INSERT INTO plex_playback_events
-                    (event_id, session_id, rating_key, player_id, token)
-                VALUES (?, ?, ?, ?, ?)
+                    (event_id, session_id, rating_key, player_id, token, last_view_offset_ms)
+                VALUES (?, ?, ?, ?, ?, ?)
                 """,
-                (event_id, session_id, rating_key, player_id, token),
+                (event_id, session_id, rating_key, player_id, token, offset),
             )
             needs_queue = bool(token)
         else:
@@ -2506,10 +2516,16 @@ def record_plex_playback_event(event_id: str, session_id: str, rating_key: str,
                 """
                 UPDATE plex_playback_events
                    SET last_seen_at=strftime('%Y-%m-%d %H:%M:%S','now'),
-                       token=COALESCE(token, ?), player_id=COALESCE(player_id, ?)
+                       token=COALESCE(token, ?), player_id=COALESCE(player_id, ?),
+                       last_progress_at=CASE
+                           WHEN ? IS NOT NULL AND last_view_offset_ms IS NOT NULL
+                                AND ? > last_view_offset_ms
+                           THEN strftime('%Y-%m-%d %H:%M:%S','now')
+                           ELSE last_progress_at END,
+                       last_view_offset_ms=COALESCE(?, last_view_offset_ms)
                  WHERE event_id=?
                 """,
-                (token, player_id, event_id),
+                (token, player_id, offset, offset, offset, event_id),
             )
             needs_queue = bool(token) and row["queued_at"] is None
         conn.execute("COMMIT")
@@ -2537,11 +2553,16 @@ def mark_plex_playback_event_queued(event_id: str) -> None:
 
 
 def recent_plex_playback(seconds: int = 600) -> bool:
+    """Recent observed progress, not repeated failed session sightings.
+
+    Live playing/paused/buffering remains independently protective. New or
+    stalled sessions cannot renew this historical quiet period indefinitely.
+    """
     with _connect() as conn:
         row = conn.execute(
             """
             SELECT 1 FROM plex_playback_events
-             WHERE last_seen_at > datetime('now', ?)
+             WHERE last_progress_at > datetime('now', ?)
              LIMIT 1
             """,
             (f"-{max(1, int(seconds))} seconds",),
