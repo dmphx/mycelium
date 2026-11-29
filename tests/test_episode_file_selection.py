@@ -256,6 +256,7 @@ def test_cached_url_requires_same_proof_and_item(proof_inputs, monkeypatch):
     item = dict(info_hash="a" * 40, imdb_id="tt0388629", season=21, episode=1063,
                 media_type="series", episode_file_proof=json.dumps(proof))
     binding = module.item_binding(item)
+    monkeypatch.setattr(catbox.db, 'get_virtual_item', lambda *a: item)
     catbox._cache_put("proof-token", "https://cdn.invalid/selected", binding)
     assert catbox._cache_get("proof-token", binding) == "https://cdn.invalid/selected"
     assert catbox._cache_get("proof-token", "wrong-binding") is None

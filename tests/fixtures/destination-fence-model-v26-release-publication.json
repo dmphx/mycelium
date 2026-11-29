@@ -2,7 +2,7 @@
   "version": 1,
   "mode": "isolated_model_no_external_entrypoints",
   "domain_id": "synthetic_destination",
-  "source_inventory_sha256": "0066a69a0599ff70d9d726e38ced06c81bc8aa5ba9c6b75e994d373e2dfcf41f",
+  "source_inventory_sha256": "5186337a97a7c09db6cff6d9074d21e4d6cd3deedf90ce68fab008f8ffb13421",
   "writers": [
     "arr_import",
     "automation",
