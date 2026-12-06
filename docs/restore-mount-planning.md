@@ -33,3 +33,29 @@ reviewed carrier. Callers must not retain the former data-root-relative
 placement algorithm alongside this planner. Existing operation packets remain
 immutable; future operations must bind the merged module and pass their own
 review and admission gates.
+
+## Logical read-only helpers
+
+`LogicalReadMountPlan.from_inspect` is for collectors that need a complete
+application namespace but have no physical-placement or write authority. It
+shares the application's normalized bind discovery with `RestoreMountPlan`.
+It includes the logical root and every nested bind, including a separately
+bound media directory. `worker_mounts` maps them under the explicit helper
+prefix as read-only views. It accepts no writable mode and exposes no `place`
+or physical-root API. A read-only collector must not invent physical roots to
+satisfy a writer's placement contract.
+
+Call `validate_live_mounts` after re-reading the application's actual mounts.
+Call `validate_helper_projection` with the actual helper's full mount inventory
+before starting work. Missing, changed, extra or duplicate views, unsupported
+options, writable views and ancestor mounts that shadow the prefix all refuse.
+An omitted nested bind never falls back to hidden files beneath its parent.
+Order alone is not a semantic change.
+
+Projection validation qualifies only this application's view. The carrier must
+also compare the complete helper inventory against its exact expected source,
+private output, other read-only application and tmpfs mounts. It must reject
+all unrelated additions and shadows, prove those private roots and bind the
+actual container/image/process/configuration identities. Passing a projection
+check does not qualify an unrelated writable mount, establish a snapshot or
+start a helper. Normal source, admission and runtime gates still apply.

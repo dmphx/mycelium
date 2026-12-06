@@ -49,6 +49,26 @@ class Bind:
                    value.get('Propagation', 'rprivate'))
 
 
+def application_binds(mounts, logical_root):
+    """Complete normalized application subtree, without placement or I/O."""
+    root = absolute(logical_root)
+    selected = []
+    if not isinstance(mounts, (list, tuple)):
+        raise MountMismatch('mount inventory required')
+    for row in mounts:
+        if not isinstance(row, dict) or 'Destination' not in row:
+            raise MountMismatch('invalid mount inventory member')
+        dest = absolute(row['Destination'])
+        if dest == root or dest.is_relative_to(root):
+            selected.append(Bind.inspected(row))
+    selected.sort(key=lambda b: (len(absolute(b.destination).parts), b.destination))
+    if sum(b.destination == logical_root for b in selected) != 1:
+        raise MountMismatch('one application data-root bind required')
+    if len({b.destination for b in selected}) != len(selected):
+        raise MountMismatch('duplicate application destination')
+    return tuple(selected)
+
+
 @dataclass(frozen=True)
 class PhysicalRoot:
     application_source: str
@@ -87,17 +107,7 @@ class RestoreMountPlan:
 
     @classmethod
     def from_inspect(cls, mounts, physical_roots, logical_root='/data', auxiliary_binds=()):
-        root = absolute(logical_root)
-        selected = []
-        for row in mounts:
-            dest = absolute(row['Destination'])
-            if dest == root or dest.is_relative_to(root):
-                selected.append(Bind.inspected(row))
-        selected.sort(key=lambda b: (len(absolute(b.destination).parts), b.destination))
-        if sum(b.destination == logical_root for b in selected) != 1:
-            raise MountMismatch('one application data-root bind required')
-        if len({b.destination for b in selected}) != len(selected):
-            raise MountMismatch('duplicate application destination')
+        selected = application_binds(mounts, logical_root)
         roots = tuple(physical_roots)
         keys = {(r.application_source, r.pool) for r in roots}
         if len(keys) != len(roots) or not roots:
@@ -180,3 +190,85 @@ class RestoreMountPlan:
         if expected.host_path != str(absolute(host_path)) or expected.helper_path != str(absolute(helper_path)):
             raise MountMismatch('placement bypasses deepest application bind')
         return expected
+
+
+@dataclass(frozen=True)
+class LogicalReadMountPlan:
+    """Read-only application projection, with no physical or write placement.
+
+    Other helper mounts remain the carrier's responsibility. The projection
+    checker refuses any mount that changes or shadows this view, but does not
+    accept the helper's unrelated bindings or grant authority to run it.
+    """
+    logical_root: str
+    helper_prefix: str
+    application_binds: tuple[Bind, ...]
+
+    def __post_init__(self):
+        root, prefix = absolute(self.logical_root), absolute(self.helper_prefix)
+        if root == PurePosixPath('/') or prefix == PurePosixPath('/'):
+            raise MountMismatch('scoped application and helper roots required')
+        if (type(self.application_binds) is not tuple or
+                not all(isinstance(b, Bind) for b in self.application_binds)):
+            raise MountMismatch('normalized application binds required')
+        rows = [dict(Type='bind', Source=b.source, Destination=b.destination,
+                     RW=b.writable, Propagation=b.propagation) for b in self.application_binds]
+        if application_binds(rows, self.logical_root) != self.application_binds:
+            raise MountMismatch('incomplete, unordered or out-of-scope application binds')
+        if any(not absolute(b.destination).is_relative_to(root) for b in self.application_binds):
+            raise MountMismatch('application bind outside logical root')
+
+    @staticmethod
+    def checked_bind(row):
+        if set(row) - {'Type', 'Source', 'Destination', 'RW', 'Propagation', 'Mode'}:
+            raise MountMismatch('unsupported mount fields')
+        bind = Bind.inspected(row)
+        if row.get('Mode', '') not in ('', 'rw' if bind.writable else 'ro'):
+            raise MountMismatch('unsupported or inconsistent mount mode')
+        return bind
+
+    @classmethod
+    def from_inspect(cls, mounts, logical_root='/data', helper_prefix='/reader/application'):
+        selected = application_binds(mounts, logical_root)
+        root = absolute(logical_root)
+        for row in mounts:
+            dest = absolute(row['Destination'])
+            if dest == root or dest.is_relative_to(root):
+                cls.checked_bind(row)
+        return cls(logical_root, helper_prefix, selected)
+
+    def worker_mounts(self):
+        prefix = absolute(self.helper_prefix)
+        return tuple(Bind(b.source, str(prefix / b.destination.lstrip('/')), False, b.propagation)
+                     for b in self.application_binds)
+
+    def validate_live_mounts(self, mounts):
+        current = self.from_inspect(mounts, self.logical_root, self.helper_prefix)
+        if current.application_binds != self.application_binds:
+            raise MountMismatch('live application projection changed')
+
+    def validate_helper_projection(self, mounts):
+        """Validate the complete projected subtree from an actual full inspect.
+
+        The carrier must additionally validate every binding outside this
+        prefix, including its private output and source mounts. This method
+        never qualifies those unrelated capabilities.
+        """
+        if not isinstance(mounts, (list, tuple)):
+            raise MountMismatch('actual helper mount inventory required')
+        prefix = absolute(self.helper_prefix)
+        actual = []
+        for row in mounts:
+            if not isinstance(row, dict) or 'Destination' not in row:
+                raise MountMismatch('invalid actual helper mount')
+            dest = absolute(row['Destination'])
+            if prefix.is_relative_to(dest):
+                raise MountMismatch('helper mount shadows projection root')
+            if dest.is_relative_to(prefix):
+                bind = self.checked_bind(row)
+                if bind.writable:
+                    raise MountMismatch('writable application view refused')
+                actual.append(bind)
+        expected = self.worker_mounts()
+        if len(actual) != len(expected) or set(actual) != set(expected):
+            raise MountMismatch('helper projection differs from complete application subtree')
