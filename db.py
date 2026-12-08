@@ -3446,6 +3446,8 @@ def review_native_request(req_id: int, status: str, reviewer: int, note: str | N
             if status == 'approved':
                 import native_request_dispatch as dispatch
                 dispatch.enqueue(conn, row)
+            import request_intents
+            request_intents.mark_native_review(conn, req_id, status == 'approved')
             conn.execute('COMMIT')
             return row, scope
         except BaseException:

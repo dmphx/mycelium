@@ -33,6 +33,9 @@ _UNKNOWN = {"state": "unknown", "entitlement": "unknown", "lookup": "unknown",
             "playability": "unknown"}
 
 
+MAX_KEYS_PER_REQUEST = 16  # idempotency keys one request may hold, the creating one included
+
+
 class IntentError(Exception):
     def __init__(self, code: str, status: int, message: str = ""):
         super().__init__(message or code)
@@ -254,7 +257,8 @@ def _receipt(conn, request_id: int, outcome: str | None = None) -> dict | None:
         scope["starts_on"] = row["future_cutoff"]
     status = row["request_status"]
     stage = {"pending": "awaiting_approval", "denied": "denied",
-             "failed": "failed"}.get(status) or row["processing_state"]
+             "failed": "failed"}.get(status) or _native_stage(conn, request_id) \
+        or row["processing_state"]
     return {
         "request_id": row["request_id"],
         "media": {"type": row["media_type"], "tmdb_id": row["tmdb_id"], "title": row["title"]},
@@ -266,6 +270,32 @@ def _receipt(conn, request_id: int, outcome: str | None = None) -> dict | None:
     }
 
 
+_NATIVE_STAGE = {"ready": "queued", "preparing": "dispatching", "unknown": "dispatching",
+                 "accepted": "dispatched", "pre_effect_failed": "failed"}
+
+
+def _native_stage(conn, request_id: int) -> str | None:
+    """Stage of an approved intent that is executed by the native dispatch boundary."""
+    try:
+        row = conn.execute("SELECT state FROM native_request_dispatch WHERE request_id=?",
+                           (request_id,)).fetchone()
+    except sqlite3.OperationalError:  # a database that predates the native tables
+        return None
+    return _NATIVE_STAGE.get(row["state"]) if row else None
+
+
+def native_scope(scope: dict, cutoff: str) -> dict:
+    """The native request scope that executes an intent scope, or 422 when none does."""
+    kind = scope["kind"]
+    if kind in ("movie", "all_seasons"):
+        return {"kind": kind}
+    if kind == "selected_seasons":
+        return {"kind": kind, "seasons": list(scope["seasons"])}
+    if kind == "future":
+        return {"kind": kind, "starts_on": cutoff}
+    raise IntentError("unsupported_scope", 422, "this scope cannot be requested yet")
+
+
 def _user(conn, user_id):
     if not _is_int(user_id):
         raise IntentError("user_required", 403, "native user required")
@@ -274,6 +304,25 @@ def _user(conn, user_id):
     if u is None or not u["enabled"]:
         raise IntentError("user_required", 403, "native enabled user required")
     return u
+
+
+def _check_quota(conn, user) -> None:
+    quota = int(user["quota_monthly"] or 0)
+    if quota > 0 and user["role"] != "admin":
+        used = conn.execute(
+            """SELECT COUNT(*) AS n FROM user_requests
+               WHERE user_id=? AND status <> 'denied'
+                 AND created_at >= strftime('%Y-%m-01 00:00:00','now')""",
+            (user["id"],)).fetchone()["n"]
+        if used >= quota:
+            raise IntentError("quota_exceeded", 429, "monthly request quota reached")
+
+
+def quota_preflight(user_id: int) -> None:
+    """Refuse early when the user could not be admitted anyway, so a caller does no
+    costly work first. Admission checks the quota again inside its own transaction."""
+    with _tx() as conn:
+        _check_quota(conn, _user(conn, user_id))
 
 
 def _replay(conn, user_id, key, sem) -> dict | None:
@@ -302,7 +351,8 @@ def replay_lookup(user_id: int, payload, idempotency_key: str) -> dict | None:
 # ── admission ────────────────────────────────────────────────────────────────
 
 def admit(user_id: int, payload, idempotency_key: str, metadata: dict | None = None,
-          raw_body: bytes | None = None, resolved: dict | None = None) -> dict:
+          raw_body: bytes | None = None, resolved: dict | None = None, *,
+          native: bool = False, raw_sha256: str | None = None) -> dict:
     """Admit one intent. Returns a receipt; raises IntentError otherwise.
 
     metadata ({title, imdb_id}) must be server-resolved. It is only needed when a
@@ -315,11 +365,27 @@ def admit(user_id: int, payload, idempotency_key: str, metadata: dict | None = N
     quota or any write, and then stored as an immutable snapshot in the same
     transaction. The freshness of resolved is the trusted caller's responsibility.
     Without it the legacy metadata-only behaviour is unchanged and no snapshot is
-    stored."""
+    stored.
+
+    native=True hands an approved request to the native dispatch boundary, the one
+    that executes requests made in the web UI: the same transaction stores the
+    immutable native scope and, once approved, the dispatch row. No outbox job is
+    written, because nothing consumes that queue. It needs the raw body, or
+    raw_sha256 when the caller verified the body and kept only its digest, and a
+    scope the native executor supports."""
     key = _check_key(idempotency_key)
     norm = normalize_payload(payload)
     sem = semantic_hash(norm)
     raw = None if raw_body is None else raw_signature_hash(raw_body)
+    if raw_sha256 is not None:
+        if raw is not None or not isinstance(raw_sha256, str) \
+                or not re.fullmatch(r"[0-9a-f]{64}", raw_sha256):
+            raise IntentError("invalid_payload", 400, "raw body digest is not usable")
+        raw = raw_sha256
+    if native:
+        if raw is None:
+            raise IntentError("invalid_payload", 400, "raw body required")
+        native_scope(norm["scope"], "1970-01-01")  # refuse before any lookup or write
     media, scope = norm["media"], norm["scope"]
     scope_json = _canon(scope)
     scope_hash = _sha(scope_json)
@@ -327,7 +393,7 @@ def admit(user_id: int, payload, idempotency_key: str, metadata: dict | None = N
         try:
             with _tx() as conn:
                 return _admit_locked(conn, user_id, key, sem, raw, media, scope, scope_json,
-                                     scope_hash, metadata, resolved, norm)
+                                     scope_hash, metadata, resolved, norm, native)
         except sqlite3.IntegrityError as exc:
             if "UNIQUE" not in str(exc):
                 raise
@@ -337,7 +403,7 @@ def admit(user_id: int, payload, idempotency_key: str, metadata: dict | None = N
 
 
 def _admit_locked(conn, user_id, key, sem, raw, media, scope, scope_json, scope_hash, metadata,
-                  resolved=None, norm=None):
+                  resolved=None, norm=None, native=False):
     user = _user(conn, user_id)
     replay = _replay(conn, user_id, key, sem)
     if replay is not None:
@@ -368,15 +434,7 @@ def _admit_locked(conn, user_id, key, sem, raw, media, scope, scope_json, scope_
     else:
         md = _check_metadata(metadata)
     is_admin = user["role"] == "admin"
-    quota = int(user["quota_monthly"] or 0)
-    if quota > 0 and not is_admin:
-        used = conn.execute(
-            """SELECT COUNT(*) AS n FROM user_requests
-               WHERE user_id=? AND status <> 'denied'
-                 AND created_at >= strftime('%Y-%m-01 00:00:00','now')""",
-            (user_id,)).fetchone()["n"]
-        if used >= quota:
-            raise IntentError("quota_exceeded", 429, "monthly request quota reached")
+    _check_quota(conn, user)
     approved = is_admin or bool(user["auto_approve"])
     status = "approved" if approved else "pending"
     seasons_csv = (",".join(str(s) for s in scope["seasons"])
@@ -401,7 +459,18 @@ def _admit_locked(conn, user_id, key, sem, raw, media, scope, scope_json, scope_
         (user_id, key, sem, raw, rid))
     if snap:
         _store_snapshot(conn, rid, snap)
-    if approved:
+    if native:
+        import native_request_dispatch
+        import native_request_scopes
+        try:
+            native_request_scopes.store(conn, rid, user_id, md["imdb_id"], media["tmdb_id"],
+                                        media["type"], native_scope(scope, cutoff), raw)
+            if approved:
+                row = dict(conn.execute("SELECT * FROM user_requests WHERE id=?", (rid,)).fetchone())
+                native_request_dispatch.enqueue(conn, row)
+        except ValueError:  # ScopeError and DispatchConflict: roll the admission back
+            raise IntentError("unsupported_scope", 422, "this scope cannot be requested yet") from None
+    elif approved:
         conn.execute("INSERT INTO request_outbox (request_id) VALUES (?)", (rid,))
     return _receipt(conn, rid, "created")
 
@@ -428,13 +497,64 @@ def _store_snapshot(conn, rid: int, snap: dict) -> None:
 
 
 def admit_resolved(user_id: int, payload, idempotency_key: str, resolved: dict,
-                   raw_body: bytes | None = None) -> dict:
+                   raw_body: bytes | None = None, *, native: bool = False,
+                   raw_sha256: str | None = None) -> dict:
     """admit() for trusted routes that always carry a server-resolved snapshot.
     Replays and coalesced requests still succeed without network, because the route
     calls replay_lookup/find_active first and only resolves on a miss."""
     if not isinstance(resolved, dict):
         raise IntentError("resolved_required", 400, "resolved metadata required")
-    return admit(user_id, payload, idempotency_key, None, raw_body, resolved)
+    return admit(user_id, payload, idempotency_key, None, raw_body, resolved, native=native,
+                 raw_sha256=raw_sha256)
+
+
+def coalesce(user_id: int, payload, idempotency_key: str, raw_sha256: str | None = None) -> dict | None:
+    """Answer from the database when no new request is needed, or return None.
+
+    A replay returns its original receipt. A new key for this owner's active intent
+    with the same canonical input is bound to that intent in the same transaction,
+    exactly as admit() binds it, so the key keeps its meaning afterwards: another body
+    under it is a conflict, and a retry replays this receipt even after a denial.
+    No metadata is needed, so a route can call this before any catalog lookup."""
+    key = _check_key(idempotency_key)
+    norm = normalize_payload(payload)
+    sem = semantic_hash(norm)
+    if raw_sha256 is not None and (not isinstance(raw_sha256, str)
+                                   or not re.fullmatch(r"[0-9a-f]{64}", raw_sha256)):
+        raise IntentError("invalid_payload", 400, "raw body digest is not usable")
+    scope_hash = _sha(_canon(norm["scope"]))
+    for attempt in range(3):
+        try:
+            with _tx() as conn:
+                _user(conn, user_id)
+                replay = _replay(conn, user_id, key, sem)
+                if replay is not None:
+                    return replay
+                row = conn.execute(
+                    """SELECT request_id FROM request_intents
+                       WHERE user_id=? AND media_type=? AND tmdb_id=? AND scope_hash=? AND active=1""",
+                    (user_id, norm["media"]["type"], norm["media"]["tmdb_id"], scope_hash)).fetchone()
+                if row is None:
+                    return None
+                # Each bound key is a stored row that creates nothing, so the number one
+                # request can collect is capped; earlier keys keep replaying.
+                held = conn.execute(
+                    "SELECT COUNT(*) AS n FROM request_idempotency WHERE user_id=? AND request_id=?",
+                    (user_id, row["request_id"])).fetchone()["n"]
+                if held >= MAX_KEYS_PER_REQUEST:
+                    raise IntentError("quota_exceeded", 429, "too many keys for this request")
+                conn.execute(
+                    """INSERT INTO request_idempotency (user_id, idem_key, semantic_hash, raw_hash,
+                                                        request_id, outcome)
+                       VALUES (?, ?, ?, ?, ?, 'existing_request')""",
+                    (user_id, key, sem, raw_sha256, row["request_id"]))
+                return _receipt(conn, row["request_id"], "existing_request")
+        except sqlite3.IntegrityError as exc:
+            if "UNIQUE" not in str(exc):
+                raise
+            if attempt == 2:
+                raise IntentError("conflict", 409, "concurrent admission, retry") from None
+    raise AssertionError("unreachable")
 
 
 def find_active(user_id: int, payload) -> dict | None:
@@ -492,6 +612,10 @@ def review(request_id: int, admin_id: int, approve: bool, note: str | None = Non
         if conn.execute("SELECT 1 FROM request_intents WHERE request_id=?",
                         (request_id,)).fetchone() is None:
             raise IntentError("not_found", 404, "request not found")
+        if _has_native_scope(conn, request_id):
+            # A native request is decided on the native review route, which enqueues the
+            # native dispatch. An outbox job here would have no consumer and strand it.
+            raise IntentError("conflict", 409, "this request is reviewed on the native route")
         new = "approved" if approve else "denied"
         cur = conn.execute(
             """UPDATE user_requests SET status=?, reviewed_by=?,
@@ -508,6 +632,26 @@ def review(request_id: int, admin_id: int, approve: bool, note: str | None = Non
             conn.execute("UPDATE request_intents SET active=0, processing_state='denied' "
                          "WHERE request_id=?", (request_id,))
         return _receipt(conn, request_id)
+
+
+def _has_native_scope(conn, request_id: int) -> bool:
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                    "AND name='native_request_scopes'").fetchone() is None:
+        return False
+    return conn.execute("SELECT 1 FROM native_request_scopes WHERE request_id=?",
+                        (request_id,)).fetchone() is not None
+
+
+def mark_native_review(conn, request_id: int, approved: bool) -> None:
+    """Keep an intent in step with a decision taken on the native review route.
+    Runs inside that route's transaction; a request without an intent is untouched.
+    A denied intent stops coalescing, so the same title can be requested again."""
+    if approved:
+        conn.execute("UPDATE request_intents SET processing_state='queued' WHERE request_id=?",
+                     (request_id,))
+    else:
+        conn.execute("UPDATE request_intents SET active=0, processing_state='denied' "
+                     "WHERE request_id=?", (request_id,))
 
 
 # ── owner reads ──────────────────────────────────────────────────────────────

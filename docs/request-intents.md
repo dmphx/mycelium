@@ -21,7 +21,7 @@ intents. It has no routes or executor. The separate metadata resolver is describ
 - Workers lease jobs with a token and expiry. Expired leases are reclaimed with a new token. Jobs of disabled owners are not dispatched.
 
 ## Known gaps
-- The legacy approve route calls processing with default scope; intents must be approved through `review()` once the routes exist.
+- The legacy approve route calls processing with default scope; intents must be approved through `review()` once the routes exist. `review()` refuses a native request (one with a stored native scope): those are decided on the native review route.
 - `scope.episodes` and `future` need executor support before they can be dispatched.
 - `request_idempotency.raw_hash` is nullable in the schema; this module is unreleased so no migration of earlier test databases is provided.
 
@@ -100,5 +100,11 @@ existing fresh-schema initializer adds only CREATE statements; no live migration
 
 Durable consumption tied to a real admitted request, qualified source-policy/destination
 proof, atomic final admission and exact scoped execution remain separate required work.
-Request write/availability/repair authority and live activation stay unqualified; no existing
-request route is wired to this preparation or to the legacy dictionary admission path here.
+Availability and repair authority stay unqualified, and no route is wired to this preparation.
+
+The signed `POST /integration/v1/requests` route, off unless `INTEGRATION_REQUEST_WRITES=true`,
+admits through `admit_resolved(..., native=True)`. That mode stores the immutable native scope
+with the intent and, for an approved request, the native dispatch row, all in the admission
+transaction. It writes no `request_outbox` job: nothing consumes that queue, so a job there
+would report work that never starts. Execution, review and retry are the native ones; the
+intent supplies idempotency, coalescing, quota and the receipt. See `integration-v1.md`.

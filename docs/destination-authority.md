@@ -85,3 +85,10 @@ The v29 inventory re-pins `spore-nfs/main.go`, after the NFS reader began
 answering an I/O error instead of "no such file" until its first tree has loaded.
 The reader domain's gap is unchanged, no Python file or sink call changes, and
 runtime completeness stays UNPROVED.
+
+The v30 inventory re-pins `app.py`, `config.py`, `db.py`, `integration_api.py` and
+`request_intents.py` for the signed request route, which is off unless
+`INTEGRATION_REQUEST_WRITES=true`. That route is a new caller of the existing
+`native_and_compat_dispatch` writer group, so `integration_api.py` joins that
+group's sources; the group stays unfenced. Sink membership is unchanged and only
+line numbers move; runtime completeness stays UNPROVED.

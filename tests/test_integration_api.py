@@ -480,6 +480,243 @@ def test_registry_matches_the_frozen_proposal():
     assert {r.scope for r in api.ROUTES if r.handler in api.catalog.CATALOG_OPERATIONS} == {"catalog:read"}
 
 
+# ── request writes (off by default; executed by the native dispatch boundary) ──
+
+MOVIE = {"media": {"type": "movie", "tmdb_id": 550}, "scope": {"kind": "movie"}}
+SHOW = {"media": {"type": "tv", "tmdb_id": 100}, "scope": {"kind": "all_seasons"}}
+_CATALOG = {
+    "/movie/550": {"id": 550, "title": "Synthetic Film", "release_date": "1999-10-15"},
+    "/movie/550/external_ids": {"id": 550, "imdb_id": "tt0137523"},
+    "/movie/551": {"id": 551, "title": "Second Film", "release_date": "2001-01-01"},
+    "/movie/551/external_ids": {"id": 551, "imdb_id": "tt0137524"},
+    "/tv/100": {"id": 100, "name": "Synthetic Show", "first_air_date": "2019-05-05",
+                "seasons": [{"season_number": n, "episode_count": 1, "id": 9000 + n} for n in (1, 2)]},
+    "/tv/100/external_ids": {"id": 100, "imdb_id": "tt1234567"},
+    "/tv/100/season/1": {"id": 7001, "season_number": 1, "episodes": [
+        {"id": 11, "season_number": 1, "episode_number": 1, "name": "One", "air_date": "2020-01-01", "runtime": 45}]},
+    "/tv/100/season/2": {"id": 7002, "season_number": 2, "episodes": [
+        {"id": 21, "season_number": 2, "episode_number": 1, "name": "Two", "air_date": "2021-01-01", "runtime": 45}]},
+}
+
+
+@pytest.fixture()
+def writes(env, monkeypatch):
+    """Switch request writes on with a recording executor and a fake catalog."""
+    import config
+    import intent_metadata
+    started, lookups = [], []
+
+    def fetch(path):
+        lookups.append(path)
+        return json.loads(json.dumps(_CATALOG.get(path)))
+
+    monkeypatch.setattr(config, "INTEGRATION_REQUEST_WRITES", True, raising=False)
+    monkeypatch.setattr(api, "REQUEST_DISPATCHER", lambda *args: started.append(args))
+    monkeypatch.setattr(intent_metadata, "_default_fetch", fetch)
+    with env.db._connect() as conn:
+        conn.execute("UPDATE users SET auto_approve=1 WHERE id=?", (env.uid,))
+    env.started, env.lookups = started, lookups
+    return env
+
+
+def post_request(env, payload, idem):
+    return call(env, "POST", "/integration/v1/requests", body=json.dumps(payload).encode(),
+                scope="requests:write", idem=idem)
+
+
+def rows(env, table):
+    with env.db._connect() as conn:
+        return [dict(r) for r in conn.execute(f"SELECT * FROM {table}")]  # noqa: S608  fixed test table names
+
+
+def test_request_writes_need_both_the_switch_and_an_executor(env, monkeypatch):
+    import config
+    body = json.dumps(MOVIE).encode()
+    monkeypatch.setattr(api, "REQUEST_DISPATCHER", lambda *args: None)
+    off = call(env, "POST", "/integration/v1/requests", body=body, scope="requests:write", idem="synthetic_req_0001")
+    assert off.status_code == 503 and err(off) == "capability_unqualified"
+    monkeypatch.setattr(config, "INTEGRATION_REQUEST_WRITES", True, raising=False)
+    monkeypatch.setattr(api, "REQUEST_DISPATCHER", None)
+    bare = call(env, "POST", "/integration/v1/requests", body=body, scope="requests:write", idem="synthetic_req_0002")
+    assert bare.status_code == 503 and err(bare) == "capability_unqualified"
+    caps = call(env, path="/integration/v1/capabilities").get_json()["data"]
+    assert "requests.write" in caps["incomplete"] and rows(env, "user_requests") == []
+
+
+def test_auto_approved_movie_is_admitted_once_and_started_by_the_native_executor(writes):
+    env = writes
+    r = post_request(env, MOVIE, "synthetic_req_0010")
+    data = r.get_json()["data"]
+    assert r.status_code == 201 and data["outcome"] == "created" and data["request_status"] == "approved"
+    assert data["media"] == {"type": "movie", "tmdb_id": 550, "title": "Synthetic Film"}
+    assert data["processing"] == {"stage": "dispatched"}
+    assert env.started == [("Synthetic Film", "tt0137523", "movie", 550, "all", None, None)]
+    (scope,), (job,) = rows(env, "native_request_scopes"), rows(env, "native_request_dispatch")
+    assert scope["request_id"] == job["request_id"] == data["request_id"]
+    assert json.loads(scope["scope_json"]) == {"kind": "movie"} and job["state"] == "accepted"
+    assert scope["raw_body_sha256"] == hashlib.sha256(json.dumps(MOVIE).encode()).hexdigest()
+    assert rows(env, "request_outbox") == []  # nothing consumes that queue
+    caps = call(env, path="/integration/v1/capabilities").get_json()["data"]
+    assert "requests.write" in caps["operations"]
+    shown = call(env, path=f"/integration/v1/requests/{data['request_id']}", scope="requests:read")
+    assert shown.get_json()["data"]["processing"] == {"stage": "dispatched"}
+
+    # A retry with the same key, and the same title under a new key, answer from the
+    # database: no catalog call, no second request and no second start.
+    before = len(env.lookups)
+    replay = post_request(env, MOVIE, "synthetic_req_0010")
+    again = post_request(env, MOVIE, "synthetic_req_0011")
+    assert replay.status_code == again.status_code == 200
+    assert replay.get_json()["data"]["outcome"] == "created"
+    assert again.get_json()["data"]["outcome"] == "existing_request"
+    assert len(env.lookups) == before and len(env.started) == 1 and len(rows(env, "user_requests")) == 1
+    other = post_request(env, {**MOVIE, "media": {"type": "movie", "tmdb_id": 551}}, "synthetic_req_0010")
+    assert other.status_code == 409 and err(other) == "idempotency_conflict"
+
+    # The key that coalesced is bound too: another body under it is a conflict, and after
+    # a denial it still replays its own receipt instead of creating a second request.
+    bound = post_request(env, {**MOVIE, "media": {"type": "movie", "tmdb_id": 551}}, "synthetic_req_0011")
+    assert bound.status_code == 409 and err(bound) == "idempotency_conflict"
+    with env.db._connect() as conn:
+        conn.execute("UPDATE request_intents SET active=0, processing_state='denied'")
+        conn.execute("UPDATE user_requests SET status='denied'")
+    after = post_request(env, MOVIE, "synthetic_req_0011")
+    assert after.status_code == 200 and after.get_json()["data"]["request_id"] == data["request_id"]
+    assert after.get_json()["data"]["request_status"] == "denied"
+    assert len(rows(env, "user_requests")) == 1 and len(env.started) == 1
+
+
+def test_pending_request_waits_for_the_native_review_and_follows_its_decision(writes):
+    env = writes
+    with env.db._connect() as conn:
+        conn.execute("UPDATE users SET auto_approve=0 WHERE id=?", (env.uid,))
+    admin = env.db.create_user("synthetic-admin", "scrypt$x", role="admin")
+    first = post_request(env, MOVIE, "synthetic_req_0020").get_json()["data"]
+    assert first["request_status"] == "pending" and first["processing"] == {"stage": "awaiting_approval"}
+    assert env.started == [] and rows(env, "native_request_dispatch") == []
+    # The intent module's own review is not the route for a native request: it refuses
+    # and leaves no outbox job that nothing would ever consume.
+    with pytest.raises(env.ri.IntentError) as refused:
+        env.ri.review(first["request_id"], admin, True)
+    assert refused.value.code == "conflict" and rows(env, "request_outbox") == []
+    assert env.ri.get(env.uid, first["request_id"])["request_status"] == "pending"
+    env.db.review_native_request(first["request_id"], "denied", admin)
+    assert env.ri.get(env.uid, first["request_id"])["processing"] == {"stage": "denied"}
+
+    # A denied request no longer absorbs a new one for the same title.
+    second = post_request(env, MOVIE, "synthetic_req_0021").get_json()["data"]
+    assert second["outcome"] == "created" and second["request_id"] != first["request_id"]
+    row, scope = env.db.review_native_request(second["request_id"], "approved", admin)
+    assert scope == {"kind": "movie"} and row["id"] == second["request_id"]
+    receipt = env.ri.get(env.uid, second["request_id"])
+    assert receipt["request_status"] == "approved" and receipt["processing"] == {"stage": "queued"}
+    assert env.started == []  # the review route, not this module, runs the handoff
+
+
+def test_tv_scopes_reach_the_executor_exactly_and_episode_scope_is_refused(writes):
+    env = writes
+    chosen = {**SHOW, "scope": {"kind": "selected_seasons", "seasons": [2, 1]}}
+    future = {**SHOW, "scope": {"kind": "future"}}
+    made = [post_request(env, body, f"synthetic_req_003{n}") for n, body in enumerate((SHOW, chosen, future))]
+    assert [r.status_code for r in made] == [201, 201, 201]
+    starts_on = made[2].get_json()["data"]["scope"]["starts_on"]
+    assert [args[4:] for args in env.started] == [("all", None, None), ("selected", [1, 2], None),
+                                                 ("future", None, starts_on)]
+    assert all(args[:4] == ("Synthetic Show", "tt1234567", "tv", 100) for args in env.started)
+
+    before = (len(env.lookups), len(rows(env, "user_requests")))
+    episodes = {**SHOW, "scope": {"kind": "episodes", "episodes": [{"season": 1, "episode": 1}]}}
+    refused = post_request(env, episodes, "synthetic_req_0039")
+    assert refused.status_code == 422 and err(refused) == "unsupported_scope"
+    assert (len(env.lookups), len(rows(env, "user_requests"))) == before and len(env.started) == 3
+
+    # A show the native executor continues into another catalog id is refused, not started.
+    import tmdb
+    assert tmdb._season_location(34549, 999)[0] != 34549  # the remapped show this guards
+    for n, scope in enumerate(({"kind": "all_seasons"}, {"kind": "future"},
+                               {"kind": "selected_seasons", "seasons": [1]})):
+        remapped = post_request(env, {"media": {"type": "tv", "tmdb_id": 34549}, "scope": scope},
+                                f"synthetic_req_004{n}x")
+        assert remapped.status_code == 422 and err(remapped) == "unsupported_scope"
+    assert (len(env.lookups), len(rows(env, "user_requests"))) == before and len(env.started) == 3
+
+
+def test_quota_catalog_failure_and_a_failing_executor_are_contained(writes, monkeypatch):
+    env = writes
+    missing = post_request(env, {**MOVIE, "media": {"type": "movie", "tmdb_id": 999}}, "synthetic_req_0040")
+    assert missing.status_code == 503 and err(missing) == "metadata_unavailable"
+    assert missing.get_json()["error"]["retryable"] is True and rows(env, "user_requests") == []
+
+    def broken(*args):
+        raise RuntimeError("synthetic executor failure")
+
+    monkeypatch.setattr(api, "REQUEST_DISPATCHER", broken)
+    stored = post_request(env, MOVIE, "synthetic_req_0041")
+    assert stored.status_code == 201  # the request exists; its outcome is unknown, never retried here
+    assert stored.get_json()["data"]["processing"] == {"stage": "dispatching"}
+    assert rows(env, "native_request_dispatch")[0]["state"] == "unknown"
+
+    with env.db._connect() as conn:
+        conn.execute("UPDATE users SET quota_monthly=1 WHERE id=?", (env.uid,))
+    looked_up = len(env.lookups)
+    over = post_request(env, {**MOVIE, "media": {"type": "movie", "tmdb_id": 551}}, "synthetic_req_0042")
+    assert over.status_code == 429 and err(over) == "quota_exceeded" and len(rows(env, "user_requests")) == 1
+    # Refused before any catalog lookup, and nothing is stored for the refused key.
+    assert len(env.lookups) == looked_up and len(rows(env, "request_idempotency")) == 1
+
+
+def test_one_request_holds_a_bounded_number_of_keys(writes):
+    env = writes
+    first = post_request(env, MOVIE, "synthetic_key_cap_0000")
+    assert first.status_code == 201
+    cap = env.ri.MAX_KEYS_PER_REQUEST
+    for n in range(1, cap):
+        again = post_request(env, MOVIE, f"synthetic_key_cap_{n:04d}")
+        assert again.status_code == 200 and again.get_json()["data"]["outcome"] == "existing_request"
+    for n in range(cap, cap + 5):
+        refused = post_request(env, MOVIE, f"synthetic_key_cap_{n:04d}")
+        assert refused.status_code == 429 and err(refused) == "quota_exceeded"
+    assert len(rows(env, "request_idempotency")) == cap and len(rows(env, "user_requests")) == 1
+    # Keys already held keep answering, and nothing was started twice.
+    held = post_request(env, MOVIE, "synthetic_key_cap_0003")
+    assert held.status_code == 200 and held.get_json()["data"]["request_id"] == first.get_json()["data"]["request_id"]
+    assert len(env.started) == 1
+
+
+def test_a_request_write_never_exceeds_the_linked_users_own_authority(writes):
+    """Who may write, and with what result, is decided by the native account alone."""
+    env = writes
+    body = json.dumps(MOVIE).encode()
+
+    def post(idem, **token_claims):
+        return call(env, "POST", "/integration/v1/requests", body=body, scope="requests:write",
+                    idem=idem, **token_claims)
+
+    unlinked = post("synthetic_req_0050", sub="44444444444444448444444444444444")
+    assert unlinked.status_code == 403 and err(unlinked) == "unlinked"
+    wrong_scope = call(env, "POST", "/integration/v1/requests", body=body, scope="requests:read",
+                       idem="synthetic_req_0051")
+    assert wrong_scope.status_code == 403
+    env.db.update_user(env.uid, enabled=0)
+    assert post("synthetic_req_0052").status_code == 403
+    env.db.update_user(env.uid, enabled=1)
+    assert rows(env, "user_requests") == [] and env.started == [] and env.lookups == []
+
+    # The caller cannot choose approval, title or identity: extra fields are refused,
+    # and an ordinary account gets a pending request that nothing starts.
+    with env.db._connect() as conn:
+        conn.execute("UPDATE users SET auto_approve=0 WHERE id=?", (env.uid,))
+    for extra in ({"status": "approved"}, {"auto_approve": True}, {"title": "Chosen"}, {"user_id": 1}):
+        forged = call(env, "POST", "/integration/v1/requests", body=json.dumps({**MOVIE, **extra}).encode(),
+                      scope="requests:write", idem="synthetic_req_0053")
+        assert forged.status_code == 400 and rows(env, "user_requests") == []
+    made = post("synthetic_req_0054").get_json()["data"]
+    assert made["request_status"] == "pending" and env.started == []
+    (stored,) = rows(env, "user_requests")
+    assert (stored["user_id"], stored["status"], stored["title"], stored["imdb_id"]) == \
+        (env.uid, "pending", "Synthetic Film", "tt0137523")
+
+
 def test_real_application_signed_boundary(tmp_path):
     """No collection mocks: real startup, SQLite, auth, CSRF and default resolver/store."""
     import os
@@ -543,6 +780,7 @@ assert call().status_code == 403
 db.update_user(uid, enabled=1)
 assert call().status_code == 200
 before = len(db.get_user_requests(user_id=uid))
+assert callable(api.REQUEST_DISPATCHER)  # the real application wires the native executor
 r = call('/integration/v1/requests','POST',b'{}','requests:write','synthetic_post_0001')
 assert r.status_code == 503 and r.json['error']['code'] == 'capability_unqualified'
 assert len(db.get_user_requests(user_id=uid)) == before

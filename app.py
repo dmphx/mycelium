@@ -2830,6 +2830,8 @@ app.register_blueprint(_seerr_bp)
 import integration_api
 _csrf.exempt(integration_api.bp)
 app.register_blueprint(integration_api.bp)
+# Receiver requests run through the same executor as requests made in the web UI.
+integration_api.REQUEST_DISPATCHER = lambda *args: _kick_off_processing(*args)
 
 
 # ── Retry queue + show overrides + metrics + TorBox usage ─────────────────────

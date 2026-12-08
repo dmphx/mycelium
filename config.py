@@ -548,6 +548,8 @@ def configure_logging() -> None:
 # Signed integration API (environment-only, off by default). No routes read these
 # until the integration blueprint is wired; JWKS files are local paths, never URLs.
 INTEGRATION_ENABLED = _env("INTEGRATION_ENABLED", "false").strip().lower() in ("1", "true", "yes", "on")
+# Request writes stay off until they are switched on separately from the receiver.
+INTEGRATION_REQUEST_WRITES = _env("INTEGRATION_REQUEST_WRITES", "false").strip().lower() in ("1", "true", "yes", "on")
 INTEGRATION_ISSUER = _env("INTEGRATION_ISSUER")
 INTEGRATION_SERVER_GUID = _env("INTEGRATION_SERVER_GUID").strip().lower()
 INTEGRATION_VIEWER_JWKS_PATH = _env("INTEGRATION_VIEWER_JWKS_PATH")
