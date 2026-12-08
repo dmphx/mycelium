@@ -377,7 +377,11 @@ def load_jwks_file(path: str):
         data = fh.read(MAX_JWKS_BYTES + 1)
     if len(data) > MAX_JWKS_BYTES:
         raise ValueError("JWKS file too large")
-    return strict_json_object(data, max_bytes=MAX_JWKS_BYTES)
+    try:
+        return strict_json_object(data, max_bytes=MAX_JWKS_BYTES)
+    except IntegrationError:
+        # A broken keyring file is local configuration, never a caller's bad request.
+        raise ValueError("invalid JWKS file") from None
 
 
 @dataclass(frozen=True)

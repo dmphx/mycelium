@@ -606,6 +606,14 @@ def test_kid_pattern_and_ring_bounds(keys):
     ia.keyring_from_jwks({"keys": many[:8]}, "viewer")
 
 
+@pytest.mark.parametrize("content", [b"", b"not json", b"[]", b'{"keys":1,"keys":2}', b"\xff"])
+def test_jwks_file_parse_failure_is_a_configuration_error(tmp_path, content):
+    path = tmp_path / "broken.json"
+    path.write_bytes(content)
+    with pytest.raises(ValueError):  # never IntegrationError(400): no caller sent this
+        ia.load_jwks_file(str(path))
+
+
 def test_jwks_file_read_is_bounded(tmp_path, keys):
     path = tmp_path / "big.json"
     path.write_bytes(b'{"keys":[]}' + b" " * (ia.MAX_JWKS_BYTES + 1))

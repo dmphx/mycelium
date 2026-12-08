@@ -76,3 +76,7 @@ The v17 inventory re-pins `monitor.py`, after `strm_exists_episode` began matchi
 an episode file by its exact tag rather than a substring, and every other
 episode-tag file, after their season group widened to four digits. Only line
 numbers of existing sink calls move; runtime completeness stays UNPROVED.
+
+The v28 inventory re-pins `integration_auth.py`, after a malformed keyring file
+became a configuration error (503) instead of a caller error (400). No sink call
+is added, removed or moved; runtime completeness stays UNPROVED.

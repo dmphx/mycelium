@@ -17,6 +17,10 @@ feature is off unless `INTEGRATION_ENABLED=true`; this milestone does not qualif
 | `INTEGRATION_SERVICE_JWKS_PATH` | local JWKS file for the service keyring |
 
 JWKS are read from local files only. There is no URL fetch, `jku`, `x5u` or embedded key.
+A missing, unreadable or malformed keyring file is local misconfiguration: every request
+answers `503 integration_unavailable` (retryable) until the file is repaired, and the failure
+is never cached. With the feature enabled and both files valid, an unsigned `GET /integration/v1/me`
+answers 401, which is the read-back for a healthy receiver.
 
 ## Assertions
 
