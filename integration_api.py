@@ -100,7 +100,7 @@ ROUTES: tuple[Route, ...] = (
     _r("watchlist.write", "POST/DELETE", "/watchlist", "watchlist:write", handler="watchlist_write"),
     _r("requests.list", "GET", "/requests", "requests:read", _LIST_KEYS, handler="requests_list"),
     _r("requests.get", "GET", "/requests/(" + _RID + ")", "requests:read", handler="requests_get"),
-    _r("requests.write", "POST", "/requests", "requests:write"),
+    _r("requests.write", "POST", "/requests", "requests:write", handler="requests_write"),
     _r("availability", "POST", "/availability", "availability:read"),
     _r("playback-contexts", "POST", "/playback-contexts", "playback-contexts:write"),
     _r("issues.list", "GET", "/issues", "issues:read", _LIST_KEYS),
@@ -357,6 +357,8 @@ def _operations(user):
     supported = catalog.operations(user)
     supported.update(personalization.operations(user["id"], metadata_ready="people.read" in supported))
     supported.update(watchlist.operations(user["id"], metadata_ready="catalog.search" in supported))
+    if _request_writes_ready():
+        supported.add("requests.write")
     return [name for name in OPERATION_NAMES if name in supported]
 
 
@@ -467,8 +469,86 @@ def _requests_get(vr, found) -> Response:
     return ok(_public_receipt(receipt)) if receipt else not_found()
 
 
+# The function that starts the work for an approved request. app.py sets the one
+# the web UI uses, so a request made through the receiver runs exactly like one
+# made there. Without it, or with the switch off, the route stays unqualified.
+REQUEST_DISPATCHER = None
+
+
+def _request_writes_ready() -> bool:
+    import config
+    return REQUEST_DISPATCHER is not None and bool(getattr(config, "INTEGRATION_REQUEST_WRITES", False))
+
+
+def _refuse_remapped_show(media: dict) -> None:
+    """Admission resolves a show by its own catalog id and numbering. The native executor
+    reads seasons through a remapping layer that, for a few shows, continues into another
+    catalog id. For such a show the two would disagree about what was requested, so the
+    request is refused here instead of starting work on a title admission never resolved."""
+    import request_intents
+    import tmdb
+    if media["type"] == "tv" and tmdb._season_location(media["tmdb_id"], 999)[0] != media["tmdb_id"]:
+        raise request_intents.IntentError("unsupported_scope", 422, "this show cannot be requested here yet")
+
+
+def _requests_write(vr, found) -> Response:
+    """Admit one request for the linked user with the authority that user has in the
+    web UI: the same approval rule, the same executor, plus the monthly quota."""
+    import intent_metadata
+    import native_request_dispatch
+    import request_intents
+    if not _request_writes_ready():
+        return _unqualified(vr, found)
+    user_id, key = vr.user["id"], vr.idempotency_key
+    fresh = False
+    try:
+        # Replays and repeats answer from the database, before any catalog call. A new
+        # key for an existing request is bound to it there, so it stays a real key.
+        receipt = request_intents.replay_lookup(user_id, vr.body, key)
+        if receipt is None:
+            wanted = request_intents.normalize_payload(vr.body)
+            request_intents.native_scope(wanted["scope"], "1970-01-01")
+            _refuse_remapped_show(wanted["media"])
+            receipt = request_intents.coalesce(user_id, vr.body, key, vr.body_sha256)
+        if receipt is None:
+            # A user already over quota is refused before the catalog lookups, not after.
+            request_intents.quota_preflight(user_id)
+            resolved = intent_metadata.resolve(vr.body)
+            receipt = request_intents.admit_resolved(user_id, vr.body, key, resolved, native=True,
+                                                     raw_sha256=vr.body_sha256)
+            fresh = receipt["outcome"] == "created"
+    except (request_intents.IntentError, intent_metadata.MetadataError) as exc:
+        if exc.status == 403:
+            raise ia.IntegrationError("disabled", 403, "account disabled") from None
+        if exc.status == 404:
+            raise ia.IntegrationError("unresolved_metadata", 422, "title or scope not found") from None
+        if exc.status >= 500:
+            raise ia.IntegrationError("metadata_unavailable", 503, "temporarily unavailable", True) from None
+        if exc.status not in (400, 409, 422, 429):
+            raise
+        code = exc.code if exc.code in ("idempotency_conflict", "quota_exceeded",
+                                        "unsupported_scope", "conflict") else \
+            {400: "bad_request", 409: "conflict", 422: "unresolved_metadata", 429: "quota_exceeded"}[exc.status]
+        raise ia.IntegrationError(code, exc.status, "request not accepted",
+                                  exc.code == "conflict") from None
+    # Only the call that created the request starts it. A replay never does: an
+    # admin retries a request whose first handoff did not happen.
+    if fresh and receipt["request_status"] == "approved":
+        try:
+            native_request_dispatch.run(receipt["request_id"], REQUEST_DISPATCHER)
+        except Exception as exc:  # noqa: BLE001  the request is stored; an admin can retry it
+            log.warning("request %s admitted but not dispatched (%s)",
+                        receipt["request_id"], type(exc).__name__)
+        current = request_intents.get(user_id, receipt["request_id"])
+        if current is not None:
+            current["outcome"] = "created"
+            receipt = current
+    return ok(_public_receipt(receipt), 201 if fresh else 200)
+
+
 _HANDLERS = {"me": _me, "capabilities": _capabilities, "requests_list": _requests_list,
              "requests_get": _requests_get, "unqualified": _unqualified,
+             "requests_write": _requests_write,
              "follows_read": _follows_read, "follows_write": _follows_write}
 _HANDLERS.update({"watchlist_read": _watchlist_read, "watchlist_write": _watchlist_write})
 _HANDLERS.update({operation: _catalog_handler(operation) for operation in catalog.CATALOG_OPERATIONS})

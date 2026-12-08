@@ -27,8 +27,11 @@ are never reclaimed by elapsed time. A stale completion cannot convert unknown
 into a retryable failure. Database-write or process failures after handoff can
 leave conservative unknown state requiring separately qualified reconciliation.
 
-No worker, retry scheduler, provider, shared monitor or signed API activation is
-added here. Tests capture or raise at the dispatcher. Existing shared executor,
+No worker, retry scheduler, provider or shared monitor is added here. The signed
+request route, when switched on, enqueues into this same boundary and maps these
+states to receipt stages (see `integration-v1.md`, "Request writes"); it adds no
+second executor. Tests capture or raise at the dispatcher. Existing shared executor,
 all-writer/reader fences, delivery durability, final browser presentation and
 production database rollout still need their own qualification. These native
-states are not signed integration processing states or RequestReceipt objects.
+states are not themselves signed integration processing states or RequestReceipt
+objects; a receipt only reports the stage they map to.

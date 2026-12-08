@@ -101,6 +101,21 @@ def strm_exists_movie(title: str) -> bool:
 
 # ── Series monitoring ─────────────────────────────────────────────────────────
 
+def _stored_seasons(row: dict) -> list[int]:
+    return [int(s) for s in (row.get("seasons") or "").split(",") if s.strip().isdigit()]
+
+
+def shared_policy(existing: dict | None, mode: str, seasons: list[int]) -> tuple[str, list[int]]:
+    """The mode and seasons to store when a request asks for (mode, seasons).
+
+    One monitored_series row serves every requester of a show. A selected-season request adds
+    its seasons to an active row and keeps that row's mode; it never narrows what an earlier
+    request already monitors. Any other request stores what it asked for."""
+    if mode != "selected" or not existing or existing.get("status") != "active":
+        return mode, list(seasons)
+    return existing.get("monitor_mode") or "all", sorted(set(_stored_seasons(existing)) | set(seasons))
+
+
 def add_series(imdb_id: str, title: str, seasons: list[int]) -> None:
     """Call this after a series is processed to start monitoring it."""
     if _PLACEHOLDER_TITLE_RE.fullmatch(str(title or "").strip()):
@@ -112,10 +127,18 @@ def add_series(imdb_id: str, title: str, seasons: list[int]) -> None:
         except Exception as exc:
             log.debug("Monitor: canonical title lookup failed for %s: %s", imdb_id, exc)
     tmdb_id = tmdb.find_by_imdb(imdb_id, kind="tv")
-    db.upsert_monitored_series(imdb_id, tmdb_id, title, seasons)
+    mode, since = "all", None
+    existing = db.get_monitored_series_by_imdb(imdb_id)
+    if existing and existing.get("status") == "active" and existing.get("monitor_mode") in ("selected", "future"):
+        # A request chose this scope. Processing a release must not widen it to every season:
+        # keep the stored mode, seasons and start date and only refresh the title and ids.
+        mode, since = existing["monitor_mode"], existing.get("added_at_date")
+        seasons = _stored_seasons(existing) or seasons
+    kept, kept_since = ({}, {}) if mode == "all" else ({"monitor_mode": mode}, {"since": since})
+    db.upsert_monitored_series(imdb_id, tmdb_id, title, seasons, **kept)
     if tmdb_id:
-        _sync_wanted(imdb_id, tmdb_id, title, seasons)
-    log.info("Monitor: added series %s (%s), monitoring seasons %s", title, imdb_id, seasons)
+        _sync_wanted(imdb_id, tmdb_id, title, seasons, **kept, **kept_since)
+    log.info("Monitor: added series %s (%s), monitoring seasons %s (%s)", title, imdb_id, seasons, mode)
 
 
 def _sync_wanted(imdb_id: str, tmdb_id: int, title: str, seasons: list[int],

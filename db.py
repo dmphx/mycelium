@@ -858,6 +858,12 @@ def upsert_monitored_series(imdb_id: str, tmdb_id: int | None, title: str,
         conn.commit()
 
 
+def get_monitored_series_by_imdb(imdb_id: str) -> dict | None:
+    with _connect() as conn:
+        row = conn.execute("SELECT * FROM monitored_series WHERE imdb_id=?", (imdb_id,)).fetchone()
+        return dict(row) if row else None
+
+
 def get_monitored_series(status: str = "active", limit: int | None = None) -> list[dict]:
     with _connect() as conn:
         sql = ("SELECT * FROM monitored_series WHERE status=? "
@@ -3446,6 +3452,8 @@ def review_native_request(req_id: int, status: str, reviewer: int, note: str | N
             if status == 'approved':
                 import native_request_dispatch as dispatch
                 dispatch.enqueue(conn, row)
+            import request_intents
+            request_intents.mark_native_review(conn, req_id, status == 'approved')
             conn.execute('COMMIT')
             return row, scope
         except BaseException:
