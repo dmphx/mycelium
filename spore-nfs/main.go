@@ -112,6 +112,21 @@ type tree struct {
 	frozenSizes map[string]metadataSize // immutable effective metadata during maintenance
 }
 
+// errTreeInitializing is returned for every non-root name until the first tree
+// has been installed. It must never be os.ErrNotExist: an NFS client caches a
+// NOENT answer as a negative dentry, and because the export root's mtime never
+// changes it would keep that answer after the tree loads, hiding the library
+// until the client's dentry cache is dropped or the export is remounted.
+var errTreeInitializing = errors.New("spore tree is initializing")
+
+// loaded reports whether a backend tree has ever been installed. An installed
+// empty tree counts: only "no answer yet" is the initializing state.
+func (t *tree) loaded() bool {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return !t.fetchedAt.IsZero()
+}
+
 func newTree() *tree {
 	return &tree{
 		byPath:   map[string]entryInfo{},
@@ -636,6 +651,10 @@ func (fs *sporeFS) Chroot(path string) (billy.Filesystem, error)     { return fs
 
 func (fs *sporeFS) Open(filename string) (billy.File, error) {
 	p := fs.clean(filename)
+	fs.tree.refreshIfStale()
+	if !fs.tree.loaded() {
+		return nil, &os.PathError{Op: "open", Path: p, Err: errTreeInitializing}
+	}
 	if strings.HasSuffix(p, ".minfo") {
 		// A .minfo sidecar is served straight from the on-disk stub tree so the
 		// Plex transcoder wrapper can read the token when a stub (uncached) title
@@ -666,7 +685,15 @@ func (fs *sporeFS) Open(filename string) (billy.File, error) {
 
 func (fs *sporeFS) Stat(filename string) (os.FileInfo, error) {
 	p := fs.clean(filename)
-	if p == "" || fs.tree.isDir(p) {
+	if p == "" {
+		// The export root always exists, so a mount succeeds while initializing.
+		return dirInfo{name: path.Base(p)}, nil
+	}
+	fs.tree.refreshIfStale()
+	if !fs.tree.loaded() {
+		return nil, &os.PathError{Op: "stat", Path: p, Err: errTreeInitializing}
+	}
+	if fs.tree.isDir(p) {
 		return dirInfo{name: path.Base(p)}, nil
 	}
 	if strings.HasSuffix(p, ".minfo") {
@@ -731,6 +758,11 @@ func stubRead(pathStr string, offset, length int64) ([]byte, error) {
 
 func (fs *sporeFS) ReadDir(dirname string) ([]os.FileInfo, error) {
 	p := fs.clean(dirname)
+	fs.tree.refreshIfStale()
+	if !fs.tree.loaded() {
+		// An empty listing would be a successful "this directory is empty".
+		return nil, &os.PathError{Op: "readdir", Path: p, Err: errTreeInitializing}
+	}
 	var out []os.FileInfo
 	for _, name := range fs.tree.children(p) {
 		child := path.Join(p, name)

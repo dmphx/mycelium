@@ -1,3 +1,4 @@
+// Modified by Onyx on 2026-12-08: a lookup error other than not-exist is NFS3ERR_IO, not NOENT.
 package nfs
 
 import (
@@ -72,7 +73,12 @@ func onLookup(ctx context.Context, w *response, userHandle Handler) error {
 
 	reqPath := append(p, string(obj.Filename))
 	if _, err = fs.Lstat(fs.Join(reqPath...)); err != nil {
-		return &NFSStatusError{NFSStatusNoEnt, os.ErrNotExist}
+		if os.IsNotExist(err) {
+			return &NFSStatusError{NFSStatusNoEnt, os.ErrNotExist}
+		}
+		// Onyx: only a definite absence is NOENT. A client caches NOENT as a
+		// negative entry; a backend that cannot answer yet must not create one.
+		return &NFSStatusError{NFSStatusIO, err}
 	}
 
 	newHandle := userHandle.ToHandle(fs, reqPath)
