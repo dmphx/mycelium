@@ -15,10 +15,10 @@ import request_execution_plans as plans
 import request_plan_refresh as refresh
 from test_request_execution_plans import env, digest
 
-FIXTURE=Path(__file__).parent/'fixtures/destination-fence-model-v29-spore-tree-initializing.json'
-FIXTURE_SHA='55c0ab4d4116438a16a9952dcc5f9956b12fe72b2c23a24153f8df809c6c5c9f'
-INVENTORY=FIXTURE.with_name('destination-path-inventory-v29-spore-tree-initializing.json')
-INVENTORY_SHA='194250366cb9dbe1b6da4210326436e427bc01b53a8b0109838c27d8c07eaed6'
+FIXTURE=Path(__file__).parent/'fixtures/destination-fence-model-v30-spore-empty-tree-refused.json'
+FIXTURE_SHA='71ccc76e6a14c4994cab3586a0f6853a240a88078229a23231d99bc0f3851066'
+INVENTORY=FIXTURE.with_name('destination-path-inventory-v30-spore-empty-tree-refused.json')
+INVENTORY_SHA='f85fe72ef130604af87e0c612a09662c6a219ac9db6edeb9290076b6b8201067'
 MODEL=json.loads(FIXTURE.read_text())
 MEMBERS=[(kind,member) for kind in ('writer','reader') for member in MODEL[kind+'s']]
 
@@ -800,6 +800,18 @@ def test_keyring_config_error_inventory_keeps_prior_scope_and_exact_parent():
 
 def test_spore_tree_initializing_inventory_keeps_prior_scope_and_exact_parent():
     parent=INVENTORY.with_name('destination-path-inventory-v28-keyring-config-error.json')
+    before=json.loads(parent.read_bytes());current=json.loads(INVENTORY.with_name('destination-path-inventory-v29-spore-tree-initializing.json').read_bytes())
+    assert current['parent_inventory_sha256']==hashlib.sha256(parent.read_bytes()).hexdigest()
+    assert current['added_audited_paths']==[]
+    assert {x['path'] for x in current['reviewed_source_changes']}=={'spore-nfs/main.go'}
+    assert current['audited_python_files']==before['audited_python_files']
+    assert current['static_sink_calls']==before['static_sink_calls']
+    for key in ['omitted_runtime_domains','required_before_live_authority','runtime_completeness','source_search_is_completeness_proof','model_qualification_only']:
+        assert current[key]==before[key]
+
+
+def test_spore_empty_tree_inventory_keeps_prior_scope_and_exact_parent():
+    parent=INVENTORY.with_name('destination-path-inventory-v29-spore-tree-initializing.json')
     before=json.loads(parent.read_bytes());current=json.loads(INVENTORY.read_bytes())
     assert current['parent_inventory_sha256']==hashlib.sha256(parent.read_bytes()).hexdigest()
     assert current['added_audited_paths']==[]

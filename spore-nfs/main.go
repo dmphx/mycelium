@@ -119,8 +119,15 @@ type tree struct {
 // until the client's dentry cache is dropped or the export is remounted.
 var errTreeInitializing = errors.New("spore tree is initializing")
 
-// loaded reports whether a backend tree has ever been installed. An installed
-// empty tree counts: only "no answer yet" is the initializing state.
+// errTreeEmpty refuses a backend answer that lists no entries at all. The
+// library is never really empty, so such an answer means the backend has not
+// finished loading or has lost its data. Installing it would bring back the
+// cached NOENT for every name, so the current generation is kept instead: the
+// initializing state before a first tree, the last populated tree afterwards.
+var errTreeEmpty = errors.New("spore tree answer is empty; current generation retained")
+
+// loaded reports whether a populated backend tree has ever been installed. An
+// empty answer is never installed, so it never ends the initializing state.
 func (t *tree) loaded() bool {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
@@ -203,8 +210,11 @@ func (t *tree) refreshWithContext(ctx context.Context, control bool) error {
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
 		return err
 	}
-	if control && len(out.Entries) == 0 {
-		return errors.New("resume tree empty; current generation retained")
+	if len(out.Entries) == 0 {
+		if control {
+			return errors.New("resume tree empty; current generation retained")
+		}
+		return errTreeEmpty
 	}
 
 	byPath := map[string]entryInfo{}

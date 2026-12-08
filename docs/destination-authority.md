@@ -85,3 +85,8 @@ The v29 inventory re-pins `spore-nfs/main.go`, after the NFS reader began
 answering an I/O error instead of "no such file" until its first tree has loaded.
 The reader domain's gap is unchanged, no Python file or sink call changes, and
 runtime completeness stays UNPROVED.
+
+The v30 inventory re-pins `spore-nfs/main.go`, after the NFS reader began
+refusing a backend tree answer with no entries instead of installing it. The
+reader domain's gap is unchanged, no Python file or sink call changes, and
+runtime completeness stays UNPROVED.
