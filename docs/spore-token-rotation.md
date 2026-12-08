@@ -1,0 +1,80 @@
+# Rotating Spore stream tokens
+
+A Spore token is a bearer capability. `/stream/<token>` and
+`/spore-stream/<token>` serve the media with no login, because Jellyfin's
+ffmpeg and Plex's transcoder fetch them with no session. Anyone who learns a
+token can stream that item until the token changes. `scripts/rotate_spore_tokens.py`
+replaces tokens with new ones. Use it after any disclosure; it can be run again
+at any time.
+
+## What moves
+
+| Where | What |
+|---|---|
+| Database | `virtual_items.token`, `media_enrichment_queue.token`, `identity_repairs.token`, `plex_playback_events.token` |
+| `MEDIA_PATH` | every `.strm` whose content ends `/stream/<token>` (the URL prefix is kept as written) |
+| `SPORE_MEDIA_PATH` | every `.minfo` `token=` line (other lines, size and mtime are kept) |
+| `SPORE_MEDIA_PATH/.fsh` | `<token>.fsh` and `<token>.fsh.identity.json`, including the token inside the JSON |
+| `ENRICHMENT_CACHE_DIR` | `<token>.media` and `<token>.media.json` |
+
+File names, folders and library paths do not change. Plex, Jellyfin and the
+Spore NFS server identify an item by its path (NFS handles and inode numbers
+are derived from the path), so library identity and watch state stay put.
+
+Not moved, on purpose:
+
+- The read-through block cache is keyed on the token. It starts cold after a
+  rotation and the old blocks age out on the cache budget.
+- `.release-invalidations`, `.fsh/.retired` and other hidden history folders
+  keep the old names. They are never read for playback.
+- Database backups hold the old tokens. Restoring one brings them back.
+
+## Mycelium must be stopped
+
+The running process keeps token-keyed state in memory: the availability map
+behind the NFS tree, CDN links, per-token locks and open files. An item whose
+new token it has not seen is reported unavailable, which changes its NFS size
+and mtime and makes Plex rescan it. The tool refuses to change anything while
+the app answers on its port. Run it in a one-off container of the same image
+with the same mounts and no network.
+
+## Running it
+
+A dry run is the default. It reads everything, changes nothing and prints
+counts. Tokens are never printed in full.
+
+```
+python3 rotate_spore_tokens.py                       # dry run, all items
+python3 rotate_spore_tokens.py --token <t>           # dry run, one item
+python3 rotate_spore_tokens.py --apply --work-dir /data/ops/token_rotation_<date>
+python3 rotate_spore_tokens.py --resume   /data/ops/token_rotation_<date>
+python3 rotate_spore_tokens.py --verify   /data/ops/token_rotation_<date>
+python3 rotate_spore_tokens.py --rollback /data/ops/token_rotation_<date>
+```
+
+`--apply` mints the new tokens, saves the plan in the work folder (mode 0600,
+folder 0700), copies the database there, then rotates files first and the
+database last in one transaction, and verifies. Every file is replaced
+atomically and synced. Every step accepts work that is already done, so
+`--resume` finishes an interrupted run from the saved plan and never mints a
+second set. `--rollback` applies the same plan in reverse.
+
+The plan holds the new tokens. Keep the work folder private and delete it once
+the rotation is accepted.
+
+## After it
+
+1. Start Mycelium. Wait for the Spore tree, then check Plex's view of the NFS
+   tree, as after any restart.
+2. Scan the Jellyfin libraries. Jellyfin stores the URL it read from a `.strm`;
+   the files' new mtime makes the scan read them again.
+3. Play one item in Plex and one in Jellyfin, and confirm an old token now
+   answers 404 on `/spore-stream/<old>`.
+
+## Request-line spelling
+
+A reverse proxy matches the path as sent, and gunicorn decodes it before Flask
+routes it. `auth.py` therefore serves a no-login path only when the request
+line spells it plainly: an encoded slash (`%2F`), an encoded or literal
+backslash, or a parent segment (`..`, `%2E%2E`) on a public prefix answers 404.
+This is the application's own copy of the refusal the Traefik routers carry.
