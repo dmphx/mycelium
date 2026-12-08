@@ -11,6 +11,7 @@ feature is off unless `INTEGRATION_ENABLED=true`; this milestone does not qualif
 | Variable | Meaning |
 |---|---|
 | `INTEGRATION_ENABLED` | `false` by default |
+| `INTEGRATION_REQUEST_WRITES` | `false` by default; allows `POST /requests` (see "Request writes") |
 | `INTEGRATION_ISSUER` | exact `https://` issuer string the signer uses |
 | `INTEGRATION_SERVER_GUID` | pinned media-server GUID, 32 lowercase hex, non-zero |
 | `INTEGRATION_VIEWER_JWKS_PATH` | local JWKS file for the viewer keyring |
@@ -68,8 +69,11 @@ exactly `publisher_epoch`, `policy_revision` and `catalog_revision`, each a none
 ASCII token of at most 128 characters. These values are carried, not trusted as current.
 The receiver checks envelope integrity but does not interpret lookups or derive availability,
 entitlement or request authority. Semantic proof validation belongs to the route layer. Unknown
-lookup fields must be rejected there, and until a qualified producer and
-policy proof exist, new request writes must fail closed with 503.
+lookup fields must be rejected there. No route reads this object yet. A request write
+(see "Request writes" below) does not use it: it grants only what the linked user may already
+do in the web UI and never derives availability or entitlement from a carried proof. Any
+write that would rely on a proof still fails closed with 503 until a qualified producer and
+policy proof exist.
 
 ## Target and body binding
 
@@ -349,12 +353,46 @@ no leading zero).
 | POST, DELETE `/follows/<id>` | watchlist:write | none | implemented; exact body `{}` |
 | GET `/watchlist` | watchlist:read | list | explicit current owned source required |
 | POST, DELETE `/watchlist` | watchlist:write | none | exact media-only body; explicit current owned source required for new work |
-| POST `/requests` | requests:write | none | 503 |
+| POST `/requests` | requests:write | none | 503 unless `INTEGRATION_REQUEST_WRITES=true`; then implemented |
 | POST `/availability` | availability:read | none | 503 |
 | POST `/playback-contexts` | playback-contexts:write | none | 503 |
 | GET `/issues`, `/issues/<id>` | issues:read | list, none | 503 |
 | POST `/issues` | issues:write | none | 503 |
 | POST `/readers` | readers:write (service) | none | 503 |
+
+### Request writes
+
+`POST /requests` is off by default and answers `503 capability_unqualified` until
+`INTEGRATION_REQUEST_WRITES=true`. `requests.write` appears in the supported-operation list
+only while it is on.
+
+The body is exactly `{"media": {"type": "movie|tv", "tmdb_id": int}, "scope": {"kind": ...}}`
+with kind `movie`, `all_seasons`, `selected_seasons` (plus `seasons`) or `future`. The
+`episodes` kind has no executor and answers `422 unsupported_scope` before any lookup. So does
+a show whose seasons the native executor reads from a second catalog id: admission resolves
+one id with its own numbering, and the two would disagree about what was requested.
+
+A request made here is the linked user's own request, with the authority that user has in the
+web UI and no more: an administrator or an auto-approved user gets an approved request, anyone
+else a pending one that waits for the existing review. The monthly quota applies (`429
+quota_exceeded`). Title and IMDb id are resolved by the server, never taken from the caller;
+a catalog failure answers `503 metadata_unavailable` (retryable) and stores nothing.
+
+An approved request is started by the same native dispatch boundary and executor as a web UI
+request, at most once, by the call that created it. The response is `201` with the receipt.
+A retry with the same `Idempotency-Key`, or the same title and scope under a new key, answers
+`200` from the database with the stored receipt and never starts work again. Either way the
+key is bound to that request: the same key with a different body answers
+`409 idempotency_conflict`, and a retry replays the same receipt even after a denial. One request holds at most 16 keys;
+a further new key for it answers `429 quota_exceeded`, while the keys it holds keep replaying.
+A user already over the monthly quota is refused with `429` before any catalog lookup. If the handoff fails the request stays
+stored and an administrator retries it from the review page.
+
+`processing.stage` then follows the native dispatch state: `queued` (ready), `dispatching`
+(in handoff, or handed off with an unknown result), `dispatched` (accepted) and `failed`
+(handoff could not start). A decision on the native review route updates the receipt, and a
+denied request no longer absorbs a new request for the same title. There is no cancel
+operation. `availability` stays unknown.
 
 A `503 capability_unqualified` (`retryable: false`) is returned only after a valid signed
 request; it performs no database write other than the replay store and makes no catalog,

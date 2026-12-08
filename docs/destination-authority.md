@@ -89,3 +89,10 @@ runtime completeness stays UNPROVED.
 The v30 inventory re-pins `auth.py`, after the login hook began answering 404
 for a no-login path whose request line hides a separator or a parent step. No
 sink call is added, removed or moved; runtime completeness stays UNPROVED.
+
+The v30 inventory re-pins `app.py`, `config.py`, `db.py`, `integration_api.py` and
+`request_intents.py` for the signed request route, which is off unless
+`INTEGRATION_REQUEST_WRITES=true`. That route is a new caller of the existing
+`native_and_compat_dispatch` writer group, so `integration_api.py` joins that
+group's sources; the group stays unfenced. Sink membership is unchanged and only
+line numbers move; runtime completeness stays UNPROVED.
