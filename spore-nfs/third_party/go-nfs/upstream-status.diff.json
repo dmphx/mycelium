@@ -1,0 +1,13 @@
+{
+  "upstream": "github.com/willscott/go-nfs@v0.0.4",
+  "files": [
+    {
+      "file": "nfs_onlookup.go",
+      "unified_diff": "--- upstream-v0.0.4/nfs_onlookup.go\n+++ local/nfs_onlookup.go\n@@ -1,3 +1,4 @@\n+// Modified by Onyx on 2026-12-08: a lookup error other than not-exist is NFS3ERR_IO, not NOENT.\n package nfs\n \n import (\n@@ -72,7 +73,12 @@\n \n \treqPath := append(p, string(obj.Filename))\n \tif _, err = fs.Lstat(fs.Join(reqPath...)); err != nil {\n-\t\treturn &NFSStatusError{NFSStatusNoEnt, os.ErrNotExist}\n+\t\tif os.IsNotExist(err) {\n+\t\t\treturn &NFSStatusError{NFSStatusNoEnt, os.ErrNotExist}\n+\t\t}\n+\t\t// Onyx: only a definite absence is NOENT. A client caches NOENT as a\n+\t\t// negative entry; a backend that cannot answer yet must not create one.\n+\t\treturn &NFSStatusError{NFSStatusIO, err}\n \t}\n \n \tnewHandle := userHandle.ToHandle(fs, reqPath)\n"
+    },
+    {
+      "file": "nfs_onreaddir.go",
+      "unified_diff": "--- upstream-v0.0.4/nfs_onreaddir.go\n+++ local/nfs_onreaddir.go\n@@ -1,3 +1,4 @@\n+// Modified by Onyx on 2026-12-08: a listing error other than permission or not-exist is NFS3ERR_IO, not NOTDIR.\n package nfs\n \n import (\n@@ -158,7 +159,12 @@\n \t\tif os.IsPermission(err) {\n \t\t\treturn nil, 0, &NFSStatusError{NFSStatusAccess, err}\n \t\t}\n-\t\treturn nil, 0, &NFSStatusError{NFSStatusNotDir, err}\n+\t\tif os.IsNotExist(err) {\n+\t\t\treturn nil, 0, &NFSStatusError{NFSStatusNotDir, err}\n+\t\t}\n+\t\t// Onyx: a listing the backend cannot produce yet is an I/O error, not\n+\t\t// proof that the handle stopped being a directory.\n+\t\treturn nil, 0, &NFSStatusError{NFSStatusIO, err}\n \t}\n \n \tsort.Slice(contents, func(i, j int) bool {\n"
+    }
+  ]
+}

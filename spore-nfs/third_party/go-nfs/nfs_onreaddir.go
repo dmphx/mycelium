@@ -1,3 +1,4 @@
+// Modified by Onyx on 2026-12-08: a listing error other than permission or not-exist is NFS3ERR_IO, not NOTDIR.
 package nfs
 
 import (
@@ -158,7 +159,12 @@ func getDirListingWithVerifier(userHandle Handler, fsHandle []byte, verifier uin
 		if os.IsPermission(err) {
 			return nil, 0, &NFSStatusError{NFSStatusAccess, err}
 		}
-		return nil, 0, &NFSStatusError{NFSStatusNotDir, err}
+		if os.IsNotExist(err) {
+			return nil, 0, &NFSStatusError{NFSStatusNotDir, err}
+		}
+		// Onyx: a listing the backend cannot produce yet is an I/O error, not
+		// proof that the handle stopped being a directory.
+		return nil, 0, &NFSStatusError{NFSStatusIO, err}
 	}
 
 	sort.Slice(contents, func(i, j int) bool {
