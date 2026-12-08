@@ -181,6 +181,52 @@ def test_add_series_canonicalizes_placeholder_title_before_wanted_sync(monkeypat
     assert sync_calls == [("tt6568694", 71795, "Criminal Minds (2017)", [1])]
 
 
+def _add_series_with_row(monkeypatch, row):
+    monitor.db.upsert_monitored_series.reset_mock()
+    monkeypatch.setattr(monitor.db, "get_monitored_series_by_imdb", lambda _imdb_id: row)
+    monkeypatch.setattr(monitor.tmdb, "find_by_imdb", lambda *_args, **_kwargs: 4242)
+    synced = []
+    monkeypatch.setattr(monitor, "_sync_wanted", lambda *args, **kwargs: synced.append((args, kwargs)))
+    monitor.add_series("tt0424242", "Synthetic Show", [2])
+    return monitor.db.upsert_monitored_series.call_args, synced
+
+
+@pytest.mark.parametrize("mode,stored,since", [("selected", "2,4", None), ("future", "1,2,3", "2026-10-21")])
+def test_processing_a_release_keeps_a_chosen_monitoring_scope(monkeypatch, mode, stored, since):
+    row = {"status": "active", "monitor_mode": mode, "seasons": stored, "added_at_date": since}
+    upsert, synced = _add_series_with_row(monkeypatch, row)
+    seasons = [int(s) for s in stored.split(",")]
+
+    assert upsert.args == ("tt0424242", 4242, "Synthetic Show", seasons)
+    assert upsert.kwargs == {"monitor_mode": mode}
+    assert synced == [(("tt0424242", 4242, "Synthetic Show", seasons), {"monitor_mode": mode, "since": since})]
+
+
+@pytest.mark.parametrize("row", [
+    None,
+    {"status": "active", "monitor_mode": "all", "seasons": "1,2,3"},
+    {"status": "ended", "monitor_mode": "selected", "seasons": "4"},
+])
+def test_processing_a_release_without_a_chosen_scope_monitors_what_it_processed(monkeypatch, row):
+    upsert, synced = _add_series_with_row(monkeypatch, row)
+
+    assert (upsert.args, upsert.kwargs) == (("tt0424242", 4242, "Synthetic Show", [2]), {})
+    assert synced == [(("tt0424242", 4242, "Synthetic Show", [2]), {})]
+
+
+@pytest.mark.parametrize("existing,mode,seasons,expected", [
+    (None, "selected", [2], ("selected", [2])),
+    ({"status": "active", "monitor_mode": "selected", "seasons": "1"}, "selected", [3, 2], ("selected", [1, 2, 3])),
+    ({"status": "active", "monitor_mode": "all", "seasons": "1,2,3"}, "selected", [2], ("all", [1, 2, 3])),
+    ({"status": "active", "monitor_mode": "future", "seasons": "1,2"}, "selected", [1], ("future", [1, 2])),
+    ({"status": "ended", "monitor_mode": "all", "seasons": "1,2,3"}, "selected", [2], ("selected", [2])),
+    ({"status": "active", "monitor_mode": "selected", "seasons": "2"}, "all", [1, 2, 3], ("all", [1, 2, 3])),
+    ({"status": "active", "monitor_mode": "all", "seasons": "1,2"}, "future", [1, 2], ("future", [1, 2])),
+])
+def test_a_selected_request_adds_to_shared_monitoring_and_never_narrows_it(existing, mode, seasons, expected):
+    assert monitor.shared_policy(existing, mode, seasons) == expected
+
+
 def test_wanted_search_promotes_aired_rows_before_reconciling(monkeypatch):
     monitor.db.reset_mock()
     monitor.db.promote_aired_episodes.return_value = 3

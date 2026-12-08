@@ -1205,3 +1205,66 @@ def test_watchlist_cursor_roundtrips_full_native_sqlite_id_range(env):
     assert second.status_code == 200
     assert second.get_json()["data"]["items"][0]["watchlist_id"] == 9223372036854775805
     assert second.get_json()["data"]["next_before_id"] is None
+
+
+def test_real_dispatch_keeps_a_selected_scope_through_processing_and_the_monitor(tmp_path):
+    """Real app, SQLite and monitor: the admitted seasons survive the processor's hand-back."""
+    import os
+    import subprocess
+    script = r'''
+import socket
+def no_network(*args, **kwargs):
+    raise AssertionError('unexpected network in isolated application test')
+socket.socket.connect = no_network
+socket.create_connection = no_network
+socket.getaddrinfo = no_network
+import app as real
+import db, monitor, processor
+started = []
+processor.process = lambda req: started.append((req.imdb_id, list(req.seasons)))
+real.tmdb.get_show_info = monitor.tmdb.get_show_info = lambda tmdb_id: {'number_of_seasons': 5}
+monitor.tmdb.find_by_imdb = lambda imdb_id, kind='tv': 4242
+synced = []
+monitor._sync_wanted = lambda imdb_id, tmdb_id, title, seasons, monitor_mode='all', since=None: \
+    synced.append((list(seasons), monitor_mode))
+def row(imdb_id):
+    found = db.get_monitored_series_by_imdb(imdb_id)
+    return found['monitor_mode'], found['seasons']
+def settle():
+    import threading, time
+    deadline = time.time() + 10
+    while any(t.name.startswith('discover-') for t in threading.enumerate()) and time.time() < deadline:
+        time.sleep(0.01)
+
+# A selected-season request: dispatch, then what the processor does on success, then a monitor pass.
+real._kick_off_processing('Synthetic Show', 'tt0424242', 'tv', 4242, 'selected', [2])
+settle()
+assert started == [('tt0424242', [2])] and row('tt0424242') == ('selected', '2')
+monitor.add_series('tt0424242', 'Synthetic Show', [2])
+assert row('tt0424242') == ('selected', '2'), row('tt0424242')
+monitor._check_one_series(db.get_monitored_series_by_imdb('tt0424242'))
+assert row('tt0424242') == ('selected', '2'), row('tt0424242')
+assert synced and all(entry == ([2], 'selected') for entry in synced), synced
+
+# A second selected request adds its season. It does not replace the first one's.
+real._kick_off_processing('Synthetic Show', 'tt0424242', 'tv', 4242, 'selected', [4])
+settle()
+assert started[-1] == ('tt0424242', [4]) and row('tt0424242') == ('selected', '2,4')
+
+# A show someone already monitors in full is never narrowed by a selected request.
+real._kick_off_processing('Whole Show', 'tt0434343', 'tv', 4343, 'all', [])
+settle()
+assert row('tt0434343') == ('all', '1,2,3,4,5')
+real._kick_off_processing('Whole Show', 'tt0434343', 'tv', 4343, 'selected', [3])
+settle()
+assert started[-1] == ('tt0434343', [3]) and row('tt0434343') == ('all', '1,2,3,4,5')
+print('SELECTED_SCOPE_KEPT_PASS')
+'''
+    env = {k: v for k, v in os.environ.items() if k in ('PATH', 'HOME', 'TMPDIR')}
+    env.update(DB_PATH=str(tmp_path / 'fixture.db'), AUTH_ENABLED='true',
+               AUTH_SESSION_SECRET='synthetic-session-secret-' * 3, TORBOX_API_KEY='synthetic',
+               MEDIA_PATH=str(tmp_path / 'media'), SPORE_MEDIA_PATH=str(tmp_path / 'spore'),
+               LITE_MODE='true', INSECURE_ALLOW_ANON='false', PYTHONDONTWRITEBYTECODE='1')
+    result = subprocess.run([sys.executable, '-c', script], cwd=__import__('pathlib').Path(__file__).resolve().parents[1],
+                            env=env, capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0 and 'SELECTED_SCOPE_KEPT_PASS' in result.stdout, result.stderr[-3000:]

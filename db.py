@@ -858,6 +858,12 @@ def upsert_monitored_series(imdb_id: str, tmdb_id: int | None, title: str,
         conn.commit()
 
 
+def get_monitored_series_by_imdb(imdb_id: str) -> dict | None:
+    with _connect() as conn:
+        row = conn.execute("SELECT * FROM monitored_series WHERE imdb_id=?", (imdb_id,)).fetchone()
+        return dict(row) if row else None
+
+
 def get_monitored_series(status: str = "active", limit: int | None = None) -> list[dict]:
     with _connect() as conn:
         sql = ("SELECT * FROM monitored_series WHERE status=? "

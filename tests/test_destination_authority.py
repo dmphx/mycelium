@@ -16,9 +16,9 @@ import request_plan_refresh as refresh
 from test_request_execution_plans import env, digest
 
 FIXTURE=Path(__file__).parent/'fixtures/destination-fence-model-v30-signed-request-writes.json'
-FIXTURE_SHA='3af31a86da2331ee646dd775cebecfe535d7bc4ff2917cb10a216f43aeca7943'
+FIXTURE_SHA='b51f12bca0fdedbfb366f7bc837d20f9b3d1013660a37c617d92520a29d74f73'
 INVENTORY=FIXTURE.with_name('destination-path-inventory-v30-signed-request-writes.json')
-INVENTORY_SHA='8cb32af01984d01db8d4bbf8e5dd89f2d2054edcf043d7d81fa6499e607e8c62'
+INVENTORY_SHA='e0fabd4c2575c6f19ddc7d10329364d9fb81834cf042eeb3d42349c1f9735d61'
 MODEL=json.loads(FIXTURE.read_text())
 MEMBERS=[(kind,member) for kind in ('writer','reader') for member in MODEL[kind+'s']]
 
@@ -815,7 +815,7 @@ def test_signed_request_writes_inventory_keeps_prior_scope_and_exact_parent():
     before=json.loads(parent.read_bytes());current=json.loads(INVENTORY.read_bytes())
     assert current['parent_inventory_sha256']==hashlib.sha256(parent.read_bytes()).hexdigest()
     assert current['added_audited_paths']==[]
-    assert {x['path'] for x in current['reviewed_source_changes']}=={'app.py','config.py','db.py','integration_api.py','request_intents.py'}
+    assert {x['path'] for x in current['reviewed_source_changes']}=={'app.py','config.py','db.py','integration_api.py','monitor.py','request_intents.py'}
     # Each recorded change runs from the parent's pin to this inventory's pin, which is the file on disk.
     before_pins={x['path']:x['sha256'] for x in before['audited_python_files']}
     current_pins={x['path']:x['sha256'] for x in current['audited_python_files']}

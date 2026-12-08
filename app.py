@@ -3256,7 +3256,9 @@ def _kick_off_processing(title: str, imdb_id: str, media_type: str,
                 monitored = list(range(1, n_seasons + 1))
             if future_starts_on is not None:
                 native_scopes.validate({'kind':'future','starts_on':future_starts_on}, 'tv')
-            db.upsert_monitored_series(imdb_id, tmdb_id, title, monitored, monitor_mode=monitor_mode,
+            stored_mode, stored_seasons = monitor.shared_policy(
+                db.get_monitored_series_by_imdb(imdb_id), monitor_mode, monitored)
+            db.upsert_monitored_series(imdb_id, tmdb_id, title, stored_seasons, monitor_mode=stored_mode,
                                        added_at_date=future_starts_on)
         except Exception as exc:
             log.warning("upsert_monitored_series failed: %s", exc)
