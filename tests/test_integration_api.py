@@ -140,6 +140,33 @@ def err(resp):
     return resp.get_json()["error"]["code"]
 
 
+@pytest.mark.parametrize("content", [b"", b"not json", b"[]", b'{"keys":[]}', b'{"keys":[],"keys":[]}',
+                                     b"\xef\xbb\xbf{}", None])
+def test_broken_keyring_file_is_unavailable_never_a_caller_error(env, monkeypatch, tmp_path, content):
+    """A missing or malformed JWKS file is local misconfiguration: 503, retryable, not cached."""
+    import config
+    good = tmp_path / "service.json"
+    good.write_text(json.dumps({"keys": [jwk(env.keys["service"], "s1")]}))
+    bad = tmp_path / "viewer.json"
+    if content is not None:
+        bad.write_bytes(content)
+    monkeypatch.setattr(config, "INTEGRATION_ENABLED", True, raising=False)
+    monkeypatch.setattr(config, "INTEGRATION_ISSUER", ISSUER, raising=False)
+    monkeypatch.setattr(config, "INTEGRATION_SERVER_GUID", SERVER, raising=False)
+    monkeypatch.setattr(config, "INTEGRATION_VIEWER_JWKS_PATH", str(bad), raising=False)
+    monkeypatch.setattr(config, "INTEGRATION_SERVICE_JWKS_PATH", str(good), raising=False)
+    api.STATE.settings, api.STATE.loaded = None, False
+    for _ in range(2):  # the failure is not cached as "disabled"
+        resp = call(env)
+        assert resp.status_code == 503, resp.get_data(as_text=True)
+        error = resp.get_json()["error"]
+        assert error["code"] == "integration_unavailable" and error["retryable"] is True
+        assert resp.headers.get("Retry-After") is None or resp.headers["Retry-After"].isdigit()
+        assert str(tmp_path) not in resp.get_data(as_text=True)
+    bad.write_text(json.dumps({"keys": [jwk(env.keys["viewer"], "v1")]}))
+    assert call(env).status_code == 200  # repaired file loads on the next request
+
+
 def test_disabled_by_default_is_a_plain_404(env):
     api.STATE.settings = None
     r = call(env)
