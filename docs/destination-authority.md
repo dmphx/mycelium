@@ -85,3 +85,7 @@ The v29 inventory re-pins `spore-nfs/main.go`, after the NFS reader began
 answering an I/O error instead of "no such file" until its first tree has loaded.
 The reader domain's gap is unchanged, no Python file or sink call changes, and
 runtime completeness stays UNPROVED.
+
+The v30 inventory re-pins `auth.py`, after the login hook began answering 404
+for a no-login path whose request line hides a separator or a parent step. No
+sink call is added, removed or moved; runtime completeness stays UNPROVED.
