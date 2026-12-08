@@ -80,3 +80,8 @@ numbers of existing sink calls move; runtime completeness stays UNPROVED.
 The v28 inventory re-pins `integration_auth.py`, after a malformed keyring file
 became a configuration error (503) instead of a caller error (400). No sink call
 is added, removed or moved; runtime completeness stays UNPROVED.
+
+The v29 inventory re-pins `spore-nfs/main.go`, after the NFS reader began
+answering an I/O error instead of "no such file" until its first tree has loaded.
+The reader domain's gap is unchanged, no Python file or sink call changes, and
+runtime completeness stays UNPROVED.
