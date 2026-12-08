@@ -15,10 +15,10 @@ import request_execution_plans as plans
 import request_plan_refresh as refresh
 from test_request_execution_plans import env, digest
 
-FIXTURE=Path(__file__).parent/'fixtures/destination-fence-model-v29-spore-tree-initializing.json'
-FIXTURE_SHA='55c0ab4d4116438a16a9952dcc5f9956b12fe72b2c23a24153f8df809c6c5c9f'
-INVENTORY=FIXTURE.with_name('destination-path-inventory-v29-spore-tree-initializing.json')
-INVENTORY_SHA='194250366cb9dbe1b6da4210326436e427bc01b53a8b0109838c27d8c07eaed6'
+FIXTURE=Path(__file__).parent/'fixtures/destination-fence-model-v30-public-path-spelling.json'
+FIXTURE_SHA='29de152c79e004ebed6515a5c6b18894a218c95968996df903326f165356dce0'
+INVENTORY=FIXTURE.with_name('destination-path-inventory-v30-public-path-spelling.json')
+INVENTORY_SHA='2123e09f782d7360bbd74a274c35873c8e0eb0f2a309171b5549596d01190061'
 MODEL=json.loads(FIXTURE.read_text())
 MEMBERS=[(kind,member) for kind in ('writer','reader') for member in MODEL[kind+'s']]
 
@@ -800,11 +800,25 @@ def test_keyring_config_error_inventory_keeps_prior_scope_and_exact_parent():
 
 def test_spore_tree_initializing_inventory_keeps_prior_scope_and_exact_parent():
     parent=INVENTORY.with_name('destination-path-inventory-v28-keyring-config-error.json')
-    before=json.loads(parent.read_bytes());current=json.loads(INVENTORY.read_bytes())
+    before=json.loads(parent.read_bytes());current=json.loads(INVENTORY.with_name('destination-path-inventory-v29-spore-tree-initializing.json').read_bytes())
     assert current['parent_inventory_sha256']==hashlib.sha256(parent.read_bytes()).hexdigest()
     assert current['added_audited_paths']==[]
     assert {x['path'] for x in current['reviewed_source_changes']}=={'spore-nfs/main.go'}
     assert current['audited_python_files']==before['audited_python_files']
+    assert current['static_sink_calls']==before['static_sink_calls']
+    for key in ['omitted_runtime_domains','required_before_live_authority','runtime_completeness','source_search_is_completeness_proof','model_qualification_only']:
+        assert current[key]==before[key]
+
+
+def test_v30_repins_only_the_public_path_spelling():
+    parent=INVENTORY.with_name('destination-path-inventory-v29-spore-tree-initializing.json')
+    before=json.loads(parent.read_bytes());current=json.loads(INVENTORY.read_bytes())
+    assert current['parent_inventory_sha256']==hashlib.sha256(parent.read_bytes()).hexdigest()
+    assert current['added_audited_paths']==[]
+    assert {x['path'] for x in current['reviewed_source_changes']}=={'auth.py'}
+    changed=[a['path'] for a,b in zip(current['audited_python_files'],before['audited_python_files'],strict=True) if a!=b]
+    assert changed==['auth.py']
+    assert [a['path'] for a in current['audited_python_files']]==[b['path'] for b in before['audited_python_files']]
     assert current['static_sink_calls']==before['static_sink_calls']
     for key in ['omitted_runtime_domains','required_before_live_authority','runtime_completeness','source_search_is_completeness_proof','model_qualification_only']:
         assert current[key]==before[key]

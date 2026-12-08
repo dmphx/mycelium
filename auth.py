@@ -26,6 +26,7 @@ import hashlib
 import hmac
 import ipaddress
 import logging
+import re
 import secrets
 
 from flask import jsonify, redirect, request, session, url_for
@@ -379,6 +380,24 @@ def _enforce_basic_auth():
     )
 
 
+_ENCODED_SEPARATOR_RE = re.compile(r"%2f|%5c|%2e%2e|\\\\", re.IGNORECASE)
+
+
+def _plain_public_path(path: str):
+    """Allow a no-login path, or answer 404 when it hides a separator or a parent step.
+
+    A proxy matches the request line as sent and gunicorn decodes it afterwards, so
+    /webhook/..%2Fspore-nfs/tree passes a proxy rule for /webhook and reaches this
+    hook as a path that still starts with a public prefix. No public route needs an
+    encoded slash, an encoded or literal backslash, or a parent segment.
+    """
+    raw = request.environ.get("RAW_URI")
+    target = raw.split("?", 1)[0] if isinstance(raw, str) else ""
+    if _ENCODED_SEPARATOR_RE.search(target) or "\\" in path or ".." in path.split("/"):
+        return "Not found", 404
+    return None
+
+
 def install_before_request(app) -> None:
     """Apply auth as a before_request hook so every UI route is covered."""
     @app.before_request
@@ -392,12 +411,12 @@ def install_before_request(app) -> None:
         path = request.path
         if _compat_route():
             return None
-        # Public paths are always allowed
+        # Public paths are always allowed, but only when spelled plainly.
         for prefix in _PUBLIC_PATHS:
             if path == prefix or path.startswith(prefix + "/") or path == prefix.rstrip("/"):
-                return None
+                return _plain_public_path(path)
         if path.startswith("/stream/") or path.startswith("/spore-stream/") or path.startswith("/spore-nfs/"):
-            return None
+            return _plain_public_path(path)
         if path.startswith("/dav"):
             return _enforce_basic_auth()
         # First-run setup wizard: when no users exist yet, allow /setup paths so
