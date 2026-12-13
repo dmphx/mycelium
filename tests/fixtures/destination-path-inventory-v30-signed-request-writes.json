@@ -7,7 +7,7 @@
       "source_files": [
         {
           "path": "app.py",
-          "sha256": "ad9f55b83ba11748be725e237349f8c1b092cb22b081b1692203052afd55fc98"
+          "sha256": "5976f1f6713a3f87e0dc63df052eb493da7a0275339f71334ee40b4a8de02290"
         },
         {
           "path": "seerr_compat.py",
@@ -15,7 +15,7 @@
         },
         {
           "path": "integration_api.py",
-          "sha256": "3921035722aef6ecb18e0e017223c51f295662974b8e710ace20f69c41437dd5"
+          "sha256": "29d69e0ff9d5893133ca7caf4b3c668a0010a1b8d7b70d207c74235bb6ae957c"
         }
       ],
       "finding": "Native approval/webhook/admin retry routes and, only when INTEGRATION_REQUEST_WRITES is on, the signed request route enqueue processor calls; dispatch bookkeeping is not a shared destination fence.",
@@ -45,7 +45,7 @@
         },
         {
           "path": "request_intents.py",
-          "sha256": "0ba5efabead494d44852121af26f99008016dc240005cf89bac0d1e25d721f8d"
+          "sha256": "d08171e0a9e445d10b0dca57146839749dea315b4729a9ce18d9d194d0fc4233"
         }
       ],
       "finding": "Legacy retry reconstructs MediaRequest without original native owner/scope generation. Intent outbox is a separate lease, not all-writer coverage.",
@@ -56,11 +56,11 @@
       "source_files": [
         {
           "path": "monitor.py",
-          "sha256": "2a2abc3da65d39d54878e2428390cc5acb883617a5fce7765a35a9dd0b608d2f"
+          "sha256": "d1f295ca9ab4568488d8ee8fe5567456448d80d54bee012da6be49bd74a43d92"
         },
         {
           "path": "db.py",
-          "sha256": "aa0119cc80228366532db2f3b06093d9f64972291f0a6d5ba4c81f97360e3f30"
+          "sha256": "9762dee56df28c6b503a78d750b6f4c213d0d5f78d6415980b3ad80c8b2788fe"
         }
       ],
       "finding": "IMDb-keyed upsert and metadata refresh can change seasons independently of exact native request.",
@@ -232,7 +232,7 @@
       "source_files": [
         {
           "path": "app.py",
-          "sha256": "ad9f55b83ba11748be725e237349f8c1b092cb22b081b1692203052afd55fc98"
+          "sha256": "5976f1f6713a3f87e0dc63df052eb493da7a0275339f71334ee40b4a8de02290"
         },
         {
           "path": "catbox.py",
@@ -328,7 +328,7 @@
   "audited_python_files": [
     {
       "path": "app.py",
-      "sha256": "ad9f55b83ba11748be725e237349f8c1b092cb22b081b1692203052afd55fc98"
+      "sha256": "5976f1f6713a3f87e0dc63df052eb493da7a0275339f71334ee40b4a8de02290"
     },
     {
       "path": "app_cache.py",
@@ -380,7 +380,7 @@
     },
     {
       "path": "db.py",
-      "sha256": "aa0119cc80228366532db2f3b06093d9f64972291f0a6d5ba4c81f97360e3f30"
+      "sha256": "9762dee56df28c6b503a78d750b6f4c213d0d5f78d6415980b3ad80c8b2788fe"
     },
     {
       "path": "debrid.py",
@@ -420,7 +420,7 @@
     },
     {
       "path": "integration_api.py",
-      "sha256": "3921035722aef6ecb18e0e017223c51f295662974b8e710ace20f69c41437dd5"
+      "sha256": "29d69e0ff9d5893133ca7caf4b3c668a0010a1b8d7b70d207c74235bb6ae957c"
     },
     {
       "path": "integration_auth.py",
@@ -508,7 +508,7 @@
     },
     {
       "path": "monitor.py",
-      "sha256": "2a2abc3da65d39d54878e2428390cc5acb883617a5fce7765a35a9dd0b608d2f"
+      "sha256": "d1f295ca9ab4568488d8ee8fe5567456448d80d54bee012da6be49bd74a43d92"
     },
     {
       "path": "mp4_faststart.py",
@@ -624,7 +624,7 @@
     },
     {
       "path": "request_intents.py",
-      "sha256": "0ba5efabead494d44852121af26f99008016dc240005cf89bac0d1e25d721f8d"
+      "sha256": "d08171e0a9e445d10b0dca57146839749dea315b4729a9ce18d9d194d0fc4233"
     },
     {
       "path": "request_plan_refresh.py",
@@ -782,19 +782,19 @@
   "static_sink_calls": [
     {
       "path": "app.py",
-      "line": 3261,
+      "line": 3260,
       "function": "_kick_off_processing",
       "call": "db.upsert_monitored_series"
     },
     {
       "path": "app.py",
-      "line": 4145,
+      "line": 4144,
       "function": "_spa_index",
       "call": "html.replace"
     },
     {
       "path": "app.py",
-      "line": 4149,
+      "line": 4148,
       "function": "_spa_index",
       "call": "html.replace"
     },
@@ -992,31 +992,31 @@
     },
     {
       "path": "db.py",
-      "line": 1013,
+      "line": 1038,
       "function": "get_series_folder_imdb_map",
       "call": "r['strm_path'].replace"
     },
     {
       "path": "db.py",
-      "line": 1691,
+      "line": 1716,
       "function": "_escape_like",
       "call": "s.replace"
     },
     {
       "path": "db.py",
-      "line": 1691,
+      "line": 1716,
       "function": "_escape_like",
       "call": "s.replace('\\\\', '\\\\\\\\').replace"
     },
     {
       "path": "db.py",
-      "line": 1691,
+      "line": 1716,
       "function": "_escape_like",
       "call": "s.replace('\\\\', '\\\\\\\\').replace('%', '\\\\%').replace"
     },
     {
       "path": "db.py",
-      "line": 2508,
+      "line": 2533,
       "function": "find_virtual_item_by_plex_path",
       "call": "str(path or '').replace"
     },
@@ -1250,31 +1250,31 @@
     },
     {
       "path": "monitor.py",
-      "line": 138,
+      "line": 168,
       "function": "add_series",
       "call": "db.upsert_monitored_series"
     },
     {
       "path": "monitor.py",
-      "line": 207,
+      "line": 242,
       "function": "_check_one_series",
       "call": "db.update_monitored_series"
     },
     {
       "path": "monitor.py",
-      "line": 211,
+      "line": 246,
       "function": "_check_one_series",
       "call": "db.update_monitored_series"
     },
     {
       "path": "monitor.py",
-      "line": 225,
+      "line": 260,
       "function": "_check_one_series",
       "call": "db.update_monitored_series"
     },
     {
       "path": "monitor.py",
-      "line": 229,
+      "line": 264,
       "function": "_check_one_series",
       "call": "db.update_monitored_series"
     },
@@ -1918,7 +1918,7 @@
     {
       "path": "app.py",
       "old_sha256": "1e2c0a04fa9cab6c85e0832cc4fb6e7941914e3e26f1b1ad2e322a8918e41e38",
-      "new_sha256": "ad9f55b83ba11748be725e237349f8c1b092cb22b081b1692203052afd55fc98"
+      "new_sha256": "5976f1f6713a3f87e0dc63df052eb493da7a0275339f71334ee40b4a8de02290"
     },
     {
       "path": "config.py",
@@ -1928,22 +1928,22 @@
     {
       "path": "db.py",
       "old_sha256": "769fef587b4cc402e803f23ab0033d16f1f347262d57f0e878a876cce4c93063",
-      "new_sha256": "aa0119cc80228366532db2f3b06093d9f64972291f0a6d5ba4c81f97360e3f30"
+      "new_sha256": "9762dee56df28c6b503a78d750b6f4c213d0d5f78d6415980b3ad80c8b2788fe"
     },
     {
       "path": "integration_api.py",
       "old_sha256": "9daae05c42ca542c0c82a82c19568e37f597bb4ba0e65fc625cf4dc81a53da34",
-      "new_sha256": "3921035722aef6ecb18e0e017223c51f295662974b8e710ace20f69c41437dd5"
+      "new_sha256": "29d69e0ff9d5893133ca7caf4b3c668a0010a1b8d7b70d207c74235bb6ae957c"
     },
     {
       "path": "monitor.py",
       "old_sha256": "5d944f94c5c6f94923915f823071f06247d22601a22075547d52fe6767d79450",
-      "new_sha256": "2a2abc3da65d39d54878e2428390cc5acb883617a5fce7765a35a9dd0b608d2f"
+      "new_sha256": "d1f295ca9ab4568488d8ee8fe5567456448d80d54bee012da6be49bd74a43d92"
     },
     {
       "path": "request_intents.py",
       "old_sha256": "9347afe68aea8ae41a37e366c256ca22bd551fed7683ff342b232a8002dfc9e3",
-      "new_sha256": "0ba5efabead494d44852121af26f99008016dc240005cf89bac0d1e25d721f8d"
+      "new_sha256": "d08171e0a9e445d10b0dca57146839749dea315b4729a9ce18d9d194d0fc4233"
     }
   ],
   "review_scope": "Signed request route admits into the existing native dispatch boundary behind a default-off switch. Exact same sink membership, line movement only; one new caller of the unfenced native dispatch group; no runtime authority. The monitor keeps a selected-season scope through processing and a selected request never narrows a shared monitored row; same writes through the same calls.",

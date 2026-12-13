@@ -108,12 +108,50 @@ def _stored_seasons(row: dict) -> list[int]:
 def shared_policy(existing: dict | None, mode: str, seasons: list[int]) -> tuple[str, list[int]]:
     """The mode and seasons to store when a request asks for (mode, seasons).
 
-    One monitored_series row serves every requester of a show. A selected-season request adds
-    its seasons to an active row and keeps that row's mode; it never narrows what an earlier
-    request already monitors. Any other request stores what it asked for."""
-    if mode != "selected" or not existing or existing.get("status") != "active":
+    One monitored_series row serves every requester of a show, so a later request never narrows
+    what an earlier one already monitors on an active row:
+      selected  adds its seasons and keeps the row's mode;
+      future    leaves an all or selected row exactly as it is, and adds its seasons to a
+                future row (shared_start keeps the earlier start date);
+      all       stores all, with the seasons of both.
+    With no active row the request stores what it asked for."""
+    if not existing or existing.get("status") != "active":
         return mode, list(seasons)
-    return existing.get("monitor_mode") or "all", sorted(set(_stored_seasons(existing)) | set(seasons))
+    row_mode, stored = existing.get("monitor_mode") or "all", _stored_seasons(existing)
+    if mode == "future" and row_mode != "future":
+        return row_mode, stored or list(seasons)
+    return ("all" if mode == "all" else row_mode), sorted(set(stored) | set(seasons))
+
+
+def shared_start(existing: dict | None, mode: str, starts_on: str | None) -> str | None:
+    """The start date to store with a future request: never later than an active future row's own,
+    so episodes an earlier request is waiting for stay wanted. Other modes do not set a date."""
+    if mode != "future" or starts_on is None:
+        return starts_on
+    if not existing or existing.get("status") != "active" or existing.get("monitor_mode") != "future":
+        return starts_on
+    return min(starts_on, existing.get("added_at_date") or starts_on)
+
+
+def shared_request(existing: dict | None, mode: str, seasons: list[int],
+                   starts_on: str | None) -> tuple[str, list[int], str | None]:
+    """What a request stores on the shared row; the merge for db.upsert_monitored_series."""
+    stored_mode, stored_seasons = shared_policy(existing, mode, seasons)
+    return stored_mode, stored_seasons, shared_start(existing, mode, starts_on)
+
+
+def shared_processed(existing: dict | None, mode: str, seasons: list[int],
+                     starts_on: str | None) -> tuple[str, list[int], str | None]:
+    """What processing a show stores on the shared row; the merge for db.upsert_monitored_series.
+
+    Processing one request's seasons adds them to an active row and never drops a season another
+    request monitors. A selected or future row also keeps its mode, and no start date is written,
+    so a processed release does not widen the row to every season."""
+    if existing and existing.get("status") == "active":
+        seasons = sorted(set(_stored_seasons(existing)) | set(seasons))
+        if existing.get("monitor_mode") in ("selected", "future"):
+            mode = existing["monitor_mode"]
+    return mode, list(seasons), None
 
 
 def add_series(imdb_id: str, title: str, seasons: list[int]) -> None:
@@ -127,17 +165,14 @@ def add_series(imdb_id: str, title: str, seasons: list[int]) -> None:
         except Exception as exc:
             log.debug("Monitor: canonical title lookup failed for %s: %s", imdb_id, exc)
     tmdb_id = tmdb.find_by_imdb(imdb_id, kind="tv")
+    stored = db.upsert_monitored_series(imdb_id, tmdb_id, title, seasons, merge=shared_processed)
     mode, since = "all", None
-    existing = db.get_monitored_series_by_imdb(imdb_id)
-    if existing and existing.get("status") == "active" and existing.get("monitor_mode") in ("selected", "future"):
-        # A request chose this scope. Processing a release must not widen it to every season:
-        # keep the stored mode, seasons and start date and only refresh the title and ids.
-        mode, since = existing["monitor_mode"], existing.get("added_at_date")
-        seasons = _stored_seasons(existing) or seasons
-    kept, kept_since = ({}, {}) if mode == "all" else ({"monitor_mode": mode}, {"since": since})
-    db.upsert_monitored_series(imdb_id, tmdb_id, title, seasons, **kept)
+    if isinstance(stored, dict):
+        mode, since = stored.get("monitor_mode") or "all", stored.get("added_at_date")
+        seasons = _stored_seasons(stored) or seasons
+    kept = {} if mode == "all" else {"monitor_mode": mode, "since": since}
     if tmdb_id:
-        _sync_wanted(imdb_id, tmdb_id, title, seasons, **kept, **kept_since)
+        _sync_wanted(imdb_id, tmdb_id, title, seasons, **kept)
     log.info("Monitor: added series %s (%s), monitoring seasons %s (%s)", title, imdb_id, seasons, mode)
 
 

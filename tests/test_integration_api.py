@@ -683,6 +683,49 @@ def test_one_request_holds_a_bounded_number_of_keys(writes):
     assert len(env.started) == 1
 
 
+def _skip_the_database_answers(env, monkeypatch):
+    """As when two first calls race: neither sees the other's row before admission's own transaction."""
+    monkeypatch.setattr(env.ri, "replay_lookup", lambda *args, **kwargs: None)
+    monkeypatch.setattr(env.ri, "coalesce", lambda *args, **kwargs: None)
+
+
+def test_the_key_cap_also_holds_when_admission_itself_binds_the_key(writes, monkeypatch):
+    env = writes
+    assert post_request(env, MOVIE, "synthetic_cap_admit_0000").status_code == 201
+    cap = env.ri.MAX_KEYS_PER_REQUEST
+    for n in range(1, cap):
+        assert post_request(env, MOVIE, f"synthetic_cap_admit_{n:04d}").status_code == 200
+    _skip_the_database_answers(env, monkeypatch)
+    refused = post_request(env, MOVIE, "synthetic_cap_admit_9999")
+    assert refused.status_code == 429 and err(refused) == "quota_exceeded"
+    assert len(rows(env, "request_idempotency")) == cap and len(rows(env, "user_requests")) == 1
+    with pytest.raises(env.ri.IntentError) as direct:
+        env.ri.admit(env.uid, MOVIE, "synthetic_cap_admit_9998")
+    assert direct.value.status == 429 and len(rows(env, "request_idempotency")) == cap
+
+
+def test_a_same_key_call_that_lost_the_race_answers_200_and_starts_nothing(writes, monkeypatch):
+    env = writes
+    first = post_request(env, MOVIE, "synthetic_race_key_0001")
+    assert first.status_code == 201 and len(env.started) == 1
+    _skip_the_database_answers(env, monkeypatch)
+    again = post_request(env, MOVIE, "synthetic_race_key_0001")
+    assert again.status_code == 200, again.get_json()
+    assert again.get_json()["data"]["request_id"] == first.get_json()["data"]["request_id"]
+    assert len(env.started) == 1 and len(rows(env, "user_requests")) == 1
+
+
+def test_an_owner_disabled_right_after_admission_still_gets_the_created_receipt(writes, monkeypatch):
+    env = writes
+
+    def disabled(*args, **kwargs):
+        raise env.ri.IntentError("user_required", 403, "disabled")
+    monkeypatch.setattr(env.ri, "get", disabled)
+    created = post_request(env, MOVIE, "synthetic_late_disable_01")
+    assert created.status_code == 201 and created.get_json()["data"]["outcome"] == "created"
+    assert len(env.started) == 1 and len(rows(env, "user_requests")) == 1
+
+
 def test_a_request_write_never_exceeds_the_linked_users_own_authority(writes):
     """Who may write, and with what result, is decided by the native account alone."""
     env = writes
@@ -1258,6 +1301,62 @@ assert row('tt0434343') == ('all', '1,2,3,4,5')
 real._kick_off_processing('Whole Show', 'tt0434343', 'tv', 4343, 'selected', [3])
 settle()
 assert started[-1] == ('tt0434343', [3]) and row('tt0434343') == ('all', '1,2,3,4,5')
+# ... nor by the processor handing back only the seasons that request processed.
+monitor.add_series('tt0434343', 'Whole Show', [3])
+assert row('tt0434343') == ('all', '1,2,3,4,5'), row('tt0434343')
+assert synced[-1] == ([1, 2, 3, 4, 5], 'all'), synced[-1]
+
+# A future request never downgrades an all or selected row, and never moves its start date.
+def dated(imdb_id):
+    found = db.get_monitored_series_by_imdb(imdb_id)
+    return found['monitor_mode'], found['seasons'], found['added_at_date']
+for imdb_id in ('tt0434343', 'tt0424242'):
+    before, begun = dated(imdb_id), len(started)
+    real._kick_off_processing('Synthetic Show', imdb_id, 'tv', 4242, 'future', [], future_starts_on='2031-05-06')
+    settle()
+    assert dated(imdb_id) == before and len(started) == begun, (imdb_id, dated(imdb_id), before)
+# Two future requests keep the earlier start, whichever arrives first.
+for first, second in (('2031-05-06', '2031-07-08'), ('2031-07-08', '2031-05-06')):
+    imdb_id = 'tt05' + first[5:7] + '555'
+    real._kick_off_processing('Later Show', imdb_id, 'tv', 4545, 'future', [], future_starts_on=first)
+    real._kick_off_processing('Later Show', imdb_id, 'tv', 4545, 'future', [], future_starts_on=second)
+    assert dated(imdb_id) == ('future', '1,2,3,4,5', '2031-05-06'), dated(imdb_id)
+
+# Two selected requests arriving together both land: the second waits for the first one's write.
+import threading
+inside, release = threading.Event(), threading.Event()
+def slow(existing, mode, seasons, starts_on):
+    inside.set()
+    assert release.wait(10)
+    return monitor.shared_request(existing, mode, seasons, starts_on)
+errors = []
+def request(seasons, merge):
+    try:
+        db.upsert_monitored_series('tt0464646', 4646, 'Raced Show', seasons, monitor_mode='selected', merge=merge)
+    except Exception as exc:
+        errors.append(exc)
+one = threading.Thread(target=request, args=([1], slow))
+one.start()
+assert inside.wait(10)
+two = threading.Thread(target=request, args=([4], monitor.shared_request))
+two.start()
+two.join(0.3)
+assert two.is_alive(), 'the second request did not wait for the first transaction'
+release.set()
+one.join(10); two.join(10)
+assert not errors and row('tt0464646') == ('selected', '1,4'), (errors, row('tt0464646'))
+# A merge that fails leaves the row as it was and the connection usable.
+def broken(existing, mode, seasons, starts_on):
+    raise RuntimeError('synthetic merge failure')
+try:
+    db.upsert_monitored_series('tt0464646', 4646, 'Raced Show', [9], monitor_mode='selected', merge=broken)
+except RuntimeError:
+    pass
+else:
+    raise AssertionError('the merge failure was swallowed')
+assert row('tt0464646') == ('selected', '1,4')
+db.upsert_monitored_series('tt0464646', 4646, 'Raced Show', [2], monitor_mode='selected', merge=monitor.shared_request)
+assert row('tt0464646') == ('selected', '1,2,4')
 print('SELECTED_SCOPE_KEPT_PASS')
 '''
     env = {k: v for k, v in os.environ.items() if k in ('PATH', 'HOME', 'TMPDIR')}
