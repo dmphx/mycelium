@@ -26,8 +26,9 @@ has not seen is reported unavailable. A one-off container cannot see another
 container's processes or its port, so the tool does not trust its own probe:
 every changing mode needs --app-state FILE, the fresh output of
     docker inspect --format '{{.State.Status}} {{.State.Running}} {{.State.Pid}}' mycelium
-(or the word "absent" when no such container exists), and refuses unless it
-says the container is not running. It also refuses while anything answers on
+(or the word "absent", written only when docker itself answered "No such
+object"; see docs/spore-token-rotation.md), and refuses unless it says the
+container is not running. It also refuses while anything answers on
 the app's port. Run it in a one-off container of the same image with the same
 mounts, then start Mycelium, check Plex's view of the NFS tree, and scan
 Jellyfin so it reads the new .strm contents.
@@ -46,8 +47,9 @@ The database records each plan (table spore_token_rotations: a random plan id
 and its state, never a token). --resume, --rollback and --verify act only on a
 plan the database has recorded, and only while the database's tokens agree
 with that record. Before any write, every changing mode also checks that the
-database exists, that the folders exist and hold at least one file carrying a
-token from the plan, and that no sidecar or name would stop the run midway.
+database exists, that --media-root and --spore-root each exist and each hold
+at least one file carrying a token from the plan (the shared staging folder
+does not count), and that no sidecar or name would stop the run midway.
 A run that would do nothing is refused, not reported clean.
 
 The plan holds the new tokens. Keep DIR private and delete it once the
@@ -222,15 +224,22 @@ def rotate_minfos(root: Path, mapping: dict, done: set, write: bool, counts: Cou
 
 def _sidecar(path: Path, old: str, new: str) -> tuple[str, bytes | None]:
     """Judge a JSON sidecar without ever raising: 'done', 'pending' (with the new bytes),
-    'foreign' (not ours to rewrite) or 'unrewritable'.
+    'foreign' (readable, and not naming this token) or 'unrewritable' (unreadable, too
+    large, or not rewritable exactly).
 
     A pending rewrite changes only the token value, so every other byte stays as written.
     """
     try:
         data = path.read_bytes() if _regular(path) and os.lstat(path).st_size <= MAX_SIDECAR else None
-        value = json.loads(data) if data is not None else None
-    except (OSError, ValueError, RecursionError):
-        data = value = None
+    except OSError:
+        data = None
+    if data is None:
+        # It may well name the old token; unread, it cannot be called done or foreign.
+        return "unrewritable", None
+    try:
+        value = json.loads(data)
+    except (ValueError, RecursionError):
+        value = None
     if not isinstance(value, dict) or value.get("token") not in (old, new):
         return "foreign", None
     if value["token"] == new:
@@ -395,6 +404,10 @@ def record_start(db_path: Path, plan_id: str, items: int) -> None:
         conn.execute("BEGIN IMMEDIATE")
         conn.execute(f"CREATE TABLE IF NOT EXISTS {MARKER} (plan_id TEXT PRIMARY KEY, items INTEGER NOT NULL, "
                      "state TEXT NOT NULL, started_at TEXT NOT NULL, finished_at TEXT)")
+        if conn.execute(f"SELECT COUNT(*) FROM {MARKER} WHERE state='started'").fetchone()[0]:
+            conn.execute("ROLLBACK")
+            raise Refused("the database records a rotation that was started and not finished; "
+                          "--resume or --rollback that one first")
         conn.execute(f"INSERT INTO {MARKER}(plan_id, items, state, started_at) VALUES (?, ?, 'started', ?)",
                      (plan_id, items, _now()))
         conn.execute("COMMIT")
@@ -467,9 +480,25 @@ def run(args, pairs: list, write: bool, mark: tuple | None = None) -> Counts:
     return counts
 
 
-def files_carrying_the_plan(counts: dict) -> int:
-    return sum(value for key, value in counts.items()
-               if not key.startswith("db_") and key.endswith(("_to_rotate", "_already_new")))
+ROOT_COUNTERS = {
+    "--media-root": ("strm_to_rotate", "strm_already_new"),
+    "--spore-root": ("minfo_to_rotate", "minfo_already_new", "fsh_to_rotate", "fsh_already_new"),
+}
+
+
+def roots_not_carrying_the_plan(args, counts: dict) -> list:
+    """The library roots that are missing, or hold no file carrying a token from the plan.
+
+    Each root is judged on its own files. The staging folder is shared by every pool
+    and proves nothing about where --media-root and --spore-root point.
+    """
+    bad = []
+    for name, root in (("--media-root", args.media_root), ("--spore-root", args.spore_root)):
+        if not root.is_dir():
+            bad.append(f"{name} is not an existing folder")
+        elif not sum(counts.get(key, 0) for key in ROOT_COUNTERS[name]):
+            bad.append(f"{name} holds no file carrying a token from this plan")
+    return bad
 
 
 def blocking(counts: dict) -> dict:
@@ -478,13 +507,10 @@ def blocking(counts: dict) -> dict:
 
 def preflight(args, pairs: list, fresh: bool) -> None:
     """Read-only checks that must all pass before the first write of any changing mode."""
-    for name, root in (("--media-root", args.media_root), ("--spore-root", args.spore_root)):
-        if not root.is_dir():
-            raise Refused(f"{name} is not an existing folder")
     scan = run_files(args, pairs, write=False)
-    if not files_carrying_the_plan(scan):
-        raise Refused("no file under the given folders carries a token from this plan; "
-                      "check --media-root and --spore-root. Nothing was changed")
+    bad = roots_not_carrying_the_plan(args, scan)
+    if bad:
+        raise Refused("; ".join(bad) + ". Nothing was changed")
     stoppers = {key: value for key, value in scan.items()
                 if value and key.endswith(("_sidecar_unrewritable", "_target_exists"))}
     if fresh and stoppers:
@@ -497,8 +523,9 @@ def verify(args, pairs: list, plan_id: str | None = None, plan_pairs: list | Non
     token, the folders must hold the plan's files, and the database must record the plan as applied."""
     leftover = run(args, pairs, write=False)
     problems = Counts(blocking(leftover))
-    if not files_carrying_the_plan(leftover):
-        problems.add("verify_no_file_carries_a_plan_token")
+    for name in ROOT_COUNTERS:
+        if any(line.startswith(name) for line in roots_not_carrying_the_plan(args, leftover)):
+            problems.add("verify_" + name.strip("-").replace("-", "_") + "_missing_or_without_plan_files")
     if plan_id is not None:
         try:
             state, side, _ = recorded_state(args.db, plan_id, plan_pairs)
