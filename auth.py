@@ -213,6 +213,22 @@ def _proxy_identity_allowed() -> bool:
 
 
 def _proxy_user() -> str | None:
+    """The proxy's user for this request, decided once.
+
+    One request asks more than once (to sign in, then to find the account). The
+    secret file is read at each decision, so two decisions in one request could
+    differ if the file was replaced between them; the answer is kept for the
+    request instead.
+    """
+    from flask import g
+    try:
+        return g._mycelium_proxy_user
+    except AttributeError:
+        g._mycelium_proxy_user = _decide_proxy_user()
+        return g._mycelium_proxy_user
+
+
+def _decide_proxy_user() -> str | None:
     if not settings.get("TRUSTED_PROXY_AUTH", False):
         return None
     import config as _cfg
@@ -314,6 +330,11 @@ def current_user_record() -> dict | None:
         session["user"] = u["username"]
         session["auth_source"] = "proxy"
         return u
+    if _cfg.TRUSTED_PROXY_IDENTITY_NAMESPACE and session.get("auth_source") == "proxy":
+        # A proxy sign-in is an identity by subject or it is nothing. It never
+        # falls back to "whoever has this username", which could be another
+        # person's native account.
+        return None
     u = db.get_user_by_username(user)
     if u and db.has_external_identity(u["id"]):
         # A Jellyfin-linked account is never claimable by a proxy header name.
