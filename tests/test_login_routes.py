@@ -228,6 +228,31 @@ source(file=write('good', 'f' * 40 + '\n'))
 assert m.app.test_client().get('/ui/api/session', headers={**linked, **ok}, base_url='https://admin.example').status_code == 401
 assert m.app.test_client().get('/ui/api/session', headers={**linked, 'X-Mycelium-Proxy-Secret': 'f' * 40}, base_url='https://admin.example').json['user']['id'] == admin
 assert len(db.list_users()) == before
+# One request decides once. Replace the secret between the sign-in and the account lookup: the request
+# must not end up half proxy, half username. 'boss' is a native admin; the caller is a proxy user who
+# merely has the same name.
+boss = db.create_user("boss", "disabled", role="admin")
+caller = {'X-Authentik-Username': 'boss', 'X-Authentik-Uid': 'someone-else', 'X-Mycelium-Proxy-Secret': 'f' * 40}
+real, reads = auth._proxy_secret, []
+def rotating():
+    reads.append(1)
+    return real() if len(reads) == 1 else 'n' * 40
+auth._proxy_secret = rotating
+got = m.app.test_client().get('/ui/api/session', headers=caller, base_url='https://admin.example')
+auth._proxy_secret = real
+assert len(reads) == 1, reads                                   # asked once, however often the request needs the answer
+assert got.status_code == 200 and got.json['user']['id'] != boss and got.json['user']['role'] == 'user', got.json
+# And if a second decision ever did differ, the username is still not a way in.
+answers = iter(['boss'])
+real_user = auth._proxy_user
+auth._proxy_user = lambda: next(answers, None)
+client = m.app.test_client()
+got = client.get('/ui/api/session', headers=caller, base_url='https://admin.example')
+auth._proxy_user = real_user
+assert got.status_code == 401, got.json
+with client.session_transaction() as kept:
+    assert not kept.get('user_id') and not kept.get('user')
+assert db.get_user(boss)['role'] == 'admin'
 print('OK')
 '''
     scratch = tmp_path / "secrets"
