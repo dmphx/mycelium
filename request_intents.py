@@ -34,6 +34,11 @@ _UNKNOWN = {"state": "unknown", "entitlement": "unknown", "lookup": "unknown",
 
 
 MAX_KEYS_PER_REQUEST = 16  # idempotency keys one request may hold, the creating one included
+# The signed route's own bounds, whatever the monthly quota says (0 means unmetered there).
+# Every admitted request stores an intent, a snapshot and episode rows for good, and each
+# season subset of a show is a distinct request, so one owner's stored requests are bounded.
+MAX_NATIVE_REQUESTS_PER_DAY = 100  # admitted through the signed route in any 24 hours
+MAX_NATIVE_PENDING = 50            # awaiting review at one time
 
 
 class IntentError(Exception):
@@ -306,7 +311,14 @@ def _user(conn, user_id):
     return u
 
 
-def _check_quota(conn, user) -> None:
+def _check_quota(conn, user, native: bool = False) -> None:
+    if native and user["role"] != "admin":
+        counts = conn.execute(
+            """SELECT COALESCE(SUM(created_at >= datetime('now','-1 day')), 0) AS day,
+                      COALESCE(SUM(status = 'pending'), 0) AS pending
+               FROM user_requests WHERE user_id=?""", (user["id"],)).fetchone()
+        if counts["day"] >= MAX_NATIVE_REQUESTS_PER_DAY or counts["pending"] >= MAX_NATIVE_PENDING:
+            raise IntentError("quota_exceeded", 429, "request budget reached")
     quota = int(user["quota_monthly"] or 0)
     if quota > 0 and user["role"] != "admin":
         used = conn.execute(
@@ -318,11 +330,11 @@ def _check_quota(conn, user) -> None:
             raise IntentError("quota_exceeded", 429, "monthly request quota reached")
 
 
-def quota_preflight(user_id: int) -> None:
+def quota_preflight(user_id: int, native: bool = False) -> None:
     """Refuse early when the user could not be admitted anyway, so a caller does no
     costly work first. Admission checks the quota again inside its own transaction."""
     with _tx() as conn:
-        _check_quota(conn, _user(conn, user_id))
+        _check_quota(conn, _user(conn, user_id), native)
 
 
 def _replay(conn, user_id, key, sem) -> dict | None:
@@ -448,7 +460,7 @@ def _admit_locked(conn, user_id, key, sem, raw, media, scope, scope_json, scope_
     else:
         md = _check_metadata(metadata)
     is_admin = user["role"] == "admin"
-    _check_quota(conn, user)
+    _check_quota(conn, user, native)
     approved = is_admin or bool(user["auto_approve"])
     status = "approved" if approved else "pending"
     seasons_csv = (",".join(str(s) for s in scope["seasons"])

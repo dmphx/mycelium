@@ -683,6 +683,50 @@ def test_one_request_holds_a_bounded_number_of_keys(writes):
     assert len(env.started) == 1
 
 
+def _distinct_requests():
+    """Different requests from one owner: each season subset of a show is its own request."""
+    return [MOVIE, {**MOVIE, "media": {"type": "movie", "tmdb_id": 551}}, SHOW,
+            {**SHOW, "scope": {"kind": "selected_seasons", "seasons": [1]}},
+            {**SHOW, "scope": {"kind": "selected_seasons", "seasons": [2]}},
+            {**SHOW, "scope": {"kind": "selected_seasons", "seasons": [1, 2]}}]
+
+
+def test_an_unmetered_owner_still_has_a_daily_request_budget(writes, monkeypatch):
+    env = writes
+    assert rows(env, "users")[0]["quota_monthly"] in (0, None)
+    monkeypatch.setattr(env.ri, "MAX_NATIVE_REQUESTS_PER_DAY", 4)
+    bodies = _distinct_requests()
+    made = [post_request(env, body, f"synthetic_budget_day_{n:02d}") for n, body in enumerate(bodies)]
+    assert [r.status_code for r in made] == [201, 201, 201, 201, 429, 429]
+    assert err(made[4]) == "quota_exceeded" and len(rows(env, "user_requests")) == 4
+    assert len(rows(env, "request_idempotency")) == 4 and len(env.started) == 4
+    # A key already answered keeps answering; yesterday's requests no longer count.
+    assert post_request(env, bodies[0], "synthetic_budget_day_00").status_code == 200
+    with env.db._connect() as conn:
+        conn.execute("UPDATE user_requests SET created_at=datetime('now','-2 days')")
+    assert post_request(env, bodies[4], "synthetic_budget_day_10").status_code == 201
+    # An admin is not budgeted, as with the monthly quota.
+    with env.db._connect() as conn:
+        conn.execute("UPDATE user_requests SET created_at=datetime('now')")
+        conn.execute("UPDATE users SET role='admin' WHERE id=?", (env.uid,))
+    assert post_request(env, bodies[5], "synthetic_budget_day_11").status_code == 201
+
+
+def test_requests_awaiting_review_are_bounded_per_owner(writes, monkeypatch):
+    env = writes
+    with env.db._connect() as conn:
+        conn.execute("UPDATE users SET auto_approve=0 WHERE id=?", (env.uid,))
+    monkeypatch.setattr(env.ri, "MAX_NATIVE_PENDING", 2)
+    bodies = _distinct_requests()
+    made = [post_request(env, body, f"synthetic_budget_wait_{n:02d}") for n, body in enumerate(bodies[:4])]
+    assert [r.status_code for r in made] == [201, 201, 429, 429] and err(made[2]) == "quota_exceeded"
+    assert [r["status"] for r in rows(env, "user_requests")] == ["pending", "pending"] and env.started == []
+    # A reviewed request frees its place.
+    with env.db._connect() as conn:
+        conn.execute("UPDATE user_requests SET status='denied' WHERE id=(SELECT MIN(id) FROM user_requests)")
+    assert post_request(env, bodies[2], "synthetic_budget_wait_10").status_code == 201
+
+
 def _skip_the_database_answers(env, monkeypatch):
     """As when two first calls race: neither sees the other's row before admission's own transaction."""
     monkeypatch.setattr(env.ri, "replay_lookup", lambda *args, **kwargs: None)

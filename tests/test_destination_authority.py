@@ -16,9 +16,9 @@ import request_plan_refresh as refresh
 from test_request_execution_plans import env, digest
 
 FIXTURE=Path(__file__).parent/'fixtures/destination-fence-model-v30-signed-request-writes.json'
-FIXTURE_SHA='0adb9e29eeacbf5d49001e38444ce6523eafb2d26db02f6459730de10b4cab9e'
+FIXTURE_SHA='844b25def5550f288e26013574e8c6cc4e216cec5138f25e9620162b32b6ca9e'
 INVENTORY=FIXTURE.with_name('destination-path-inventory-v30-signed-request-writes.json')
-INVENTORY_SHA='6f8621294f1cd332e1090953b740c53e38137b755ff683624dce8901fb50e63f'
+INVENTORY_SHA='8173b20d6733dcc8d1676853633a93dfdfb53648a6ec1b95f45af25c9a202737'
 MODEL=json.loads(FIXTURE.read_text())
 MEMBERS=[(kind,member) for kind in ('writer','reader') for member in MODEL[kind+'s']]
 
