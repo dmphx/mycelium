@@ -138,7 +138,97 @@ def rate_limit_key() -> str:
     return peer
 
 
+# Paths any router may forward without signing the user in: webhooks, health
+# checks, players and static files. An identity header is never honoured there,
+# whatever else the request carries.
+_NO_PROXY_IDENTITY_PATHS = ("/webhook", "/torbox-webhook", "/health", "/healthz", "/stream",
+                            "/spore-stream", "/spore-nfs", "/assets", "/static")
+_PROXY_SECRET_MIN_LENGTH = 32
+
+
+_proxy_secret_complaint = [0.0]
+
+
+def _proxy_secret_unusable(why: str) -> str:
+    """Proxy sign-in is configured but cannot work. Say so, at most once a minute, and never the value."""
+    import time
+    now = time.monotonic()
+    if now - _proxy_secret_complaint[0] >= 60 or not _proxy_secret_complaint[0]:
+        _proxy_secret_complaint[0] = now
+        log.error("TRUSTED_PROXY_AUTH is on but the proxy secret is unusable (%s): "
+                  "every proxy sign-in is refused until it is fixed", why)
+    return ""
+
+
+def _proxy_secret() -> str:
+    """The value only the authenticating router knows. Read from a file when one is named.
+
+    An unreadable, empty or short secret refuses every proxy sign-in, and is
+    logged: a silent refusal looks the same as a client that sent no identity.
+    """
+    import os
+    path = os.environ.get("TRUSTED_PROXY_SECRET_FILE", "")
+    if path:
+        try:
+            with open(path, encoding="utf-8") as handle:
+                secret = handle.read(4097)
+        except (OSError, UnicodeDecodeError) as error:
+            return _proxy_secret_unusable(f"cannot read TRUSTED_PROXY_SECRET_FILE: {type(error).__name__}")
+        if len(secret) > 4096:      # never compare against a silently cut value
+            return _proxy_secret_unusable("TRUSTED_PROXY_SECRET_FILE is longer than 4096 characters")
+        secret = secret.strip()
+    else:
+        secret = os.environ.get("TRUSTED_PROXY_SECRET", "").strip()
+        if not secret:
+            return _proxy_secret_unusable("neither TRUSTED_PROXY_SECRET_FILE nor TRUSTED_PROXY_SECRET is set")
+    if len(secret) < _PROXY_SECRET_MIN_LENGTH:
+        return _proxy_secret_unusable(f"shorter than {_PROXY_SECRET_MIN_LENGTH} characters")
+    try:
+        secret.encode("utf-8")      # an environment value can carry bytes that are not text
+    except UnicodeEncodeError:
+        return _proxy_secret_unusable("not valid UTF-8")
+    return secret
+
+
+def _proxy_identity_allowed() -> bool:
+    """Whether this request may carry a proxy identity at all.
+
+    The proxy's address proves only that the request came through the proxy,
+    not through the router that authenticated the user: a router without
+    forward-auth passes a client's own X-...-Username header along from the
+    same address. So the authenticating router adds a secret header, after
+    removing any copy the client sent, and the identity is honoured only with
+    it. With no secret configured, or a short one, it is never honoured.
+    """
+    import os
+    path = request.path
+    for prefix in _NO_PROXY_IDENTITY_PATHS:
+        if path == prefix or path.startswith(prefix + "/"):
+            return False
+    secret = _proxy_secret()
+    if not secret:
+        return False
+    sent = request.headers.get(os.environ.get("TRUSTED_PROXY_SECRET_HEADER", "X-Mycelium-Proxy-Secret")) or ""
+    return hmac.compare_digest(sent.encode("utf-8", "surrogatepass"), secret.encode("utf-8"))
+
+
 def _proxy_user() -> str | None:
+    """The proxy's user for this request, decided once.
+
+    One request asks more than once (to sign in, then to find the account). The
+    secret file is read at each decision, so two decisions in one request could
+    differ if the file was replaced between them; the answer is kept for the
+    request instead.
+    """
+    from flask import g
+    try:
+        return g._mycelium_proxy_user
+    except AttributeError:
+        g._mycelium_proxy_user = _decide_proxy_user()
+        return g._mycelium_proxy_user
+
+
+def _decide_proxy_user() -> str | None:
     if not settings.get("TRUSTED_PROXY_AUTH", False):
         return None
     import config as _cfg
@@ -146,6 +236,9 @@ def _proxy_user() -> str | None:
     if allowed and (request.host or "").split(":")[0].lower() not in allowed:
         return None
     if not _ip_in_trusted(request.remote_addr):
+        return None
+    # Last of the cheap refusals: this one may open the secret file.
+    if not _proxy_identity_allowed():
         return None
     if _cfg.TRUSTED_PROXY_IDENTITY_NAMESPACE and not request.headers.get(_cfg.TRUSTED_PROXY_SUBJECT_HEADER):
         return None
@@ -237,6 +330,11 @@ def current_user_record() -> dict | None:
         session["user"] = u["username"]
         session["auth_source"] = "proxy"
         return u
+    if _cfg.TRUSTED_PROXY_IDENTITY_NAMESPACE and session.get("auth_source") == "proxy":
+        # A proxy sign-in is an identity by subject or it is nothing. It never
+        # falls back to "whoever has this username", which could be another
+        # person's native account.
+        return None
     u = db.get_user_by_username(user)
     if u and db.has_external_identity(u["id"]):
         # A Jellyfin-linked account is never claimable by a proxy header name.

@@ -681,6 +681,24 @@ For an existing proxy SSO account, configure `TRUSTED_PROXY_IDENTITY_NAMESPACE`
 and `TRUSTED_PROXY_SUBJECT_HEADER`, then explicitly link that provider subject
 with `db.link_external_identity(..., "proxy", namespace, subject)`. Restrict
 `TRUSTED_PROXY_AUTH_HOSTS` and the trusted networks to the actual proxy.
+
+Proxy sign-in also needs a secret that only the authenticating router adds.
+The proxy's address shows that a request came through the proxy, not which
+router it took: a router without forward-auth passes a client's own identity
+headers along from the same address. Set `TRUSTED_PROXY_SECRET` (or
+`TRUSTED_PROXY_SECRET_FILE`) to at least 32 random characters and have the
+router that runs forward-auth first remove any client-sent
+`X-Mycelium-Proxy-Secret` header (`TRUSTED_PROXY_SECRET_HEADER` renames it),
+then add its own. Without a matching header, or with no secret configured, the
+identity headers are ignored and the request is treated as anonymous. A secret
+file the app's user cannot read, or a secret under 32 characters, is logged as
+an error at most once a minute (never its content). The identity headers are
+also ignored on `/webhook`, `/torbox-webhook`, `/health`, `/healthz`,
+`/stream`, `/spore-stream`, `/spore-nfs`, `/assets` and `/static`, whatever the
+request carries. A secret file is read on each proxied request, so rotating it
+needs no restart: write the new value to the router and to the file. A value
+set in the environment needs a restart. Sessions already signed in keep
+working either way.
 OIDC uses provider `oidc`, the configured issuer and the verified token subject.
 Existing Jellyfin/local accounts are never claimed by matching SSO usernames.
 Imported administrators can link both SSO and Jellyfin identities to one native

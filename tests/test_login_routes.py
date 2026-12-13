@@ -115,7 +115,21 @@ assert [x['id'] for x in c.get('/ui/api/user-requests',base_url='https://request
 assert [x['title'] for x in c.get('/ui/api/watchlist',base_url='https://requests.example').json['items']]==['Member title']
 for path in ['/ui/api/users','/ui/api/settings','/ui/api/requests/failed','/ui/api/stats','/ui/api/backups']:
     assert c.get(path,base_url='https://requests.example').status_code==403,path
-headers={'X-Authentik-Username':'owner','X-Authentik-Uid':'owner-subject'}
+unsigned={'X-Authentik-Username':'owner','X-Authentik-Uid':'owner-subject'}
+users_before=len(db.list_users())
+headers={**unsigned,'X-Mycelium-Proxy-Secret':'r'*40}
+# The proxy's address and the right Host are not enough: without the router's secret the identity is ignored.
+for bad in [unsigned,{**unsigned,'X-Mycelium-Proxy-Secret':'r'*39},{**unsigned,'X-Mycelium-Proxy-Secret':''}]:
+    assert m.app.test_client().get('/ui/api/session',headers=bad,base_url='https://admin.example').status_code==401
+forged={**unsigned,'X-Authentik-Uid':'forged-subject'}
+assert m.app.test_client().get('/ui/api/session',headers=forged,base_url='https://admin.example').status_code==401
+assert len(db.list_users())==users_before
+# With the secret, a path that unauthenticated routers also forward still signs nobody in.
+signed_forged={'X-Authentik-Username':'intruder','X-Authentik-Uid':'forged-subject','X-Mycelium-Proxy-Secret':'r'*40}
+for path in ['/webhook','/webhook/x','/torbox-webhook','/health','/healthz','/stream/x','/spore-stream/x','/spore-nfs/tree','/assets/x','/static/x']:
+    m.app.test_client().get(path,headers=signed_forged,base_url='https://admin.example')
+    m.app.test_client().post(path,headers=signed_forged,base_url='https://admin.example')
+assert len(db.list_users())==users_before
 anonymous=m.app.test_client()
 assert anonymous.get('/ui/api/session',headers=headers,base_url='https://requests.example').status_code==401
 assert anonymous.get('/ui/api/session',headers=headers,base_url='https://admin.example',environ_overrides={'REMOTE_ADDR':'203.0.113.8'}).status_code==401
@@ -149,9 +163,108 @@ print('OK')
            "TRUSTED_PROXY_USER_HEADER": "X-Authentik-Username",
            "TRUSTED_PROXY_SUBJECT_HEADER": "X-Authentik-Uid",
            "TRUSTED_PROXY_IDENTITY_NAMESPACE": "https://identity.example",
+           "TRUSTED_PROXY_SECRET": "r" * 40,
            "JELLYFIN_URL": "http://jellyfin.example", "JELLYFIN_LOGIN_ENABLED": "true",
            "JELLYFIN_AUTH_SERVER_ID": "1" * 32, "SEERR_COMPAT_ENABLED": "true",
            "SEERR_API_KEY": "synthetic-api-key", "SEERR_COMPAT_USER_ID": "1"}
+    result = subprocess.run([sys.executable, "-c", script], cwd=ROOT, env=env,
+                            capture_output=True, text=True, timeout=120)
+    assert result.returncode == 0 and "OK" in result.stdout, result.stdout[-500:] + result.stderr[-2000:]
+
+
+def test_no_usable_secret_refuses_every_proxy_identity(tmp_path):
+    """DESK-38-01. Proxy sign-in switched on with no usable secret must refuse, not fall open:
+    a client that sends no secret header, or an empty one, then "matches" an empty secret."""
+    script = r'''
+import os
+import app as m
+import auth, db
+admin = db.create_user("owner", "disabled", role="admin")
+db.link_external_identity(admin, "proxy", "https://identity.example", "owner-subject")
+linked = {'X-Authentik-Username': 'owner', 'X-Authentik-Uid': 'owner-subject'}
+fresh = {'X-Authentik-Username': 'newcomer', 'X-Authentik-Uid': 'newcomer-subject'}
+folder = os.environ['SCRATCH']
+def source(env=None, file=None):
+    os.environ.pop('TRUSTED_PROXY_SECRET', None); os.environ.pop('TRUSTED_PROXY_SECRET_FILE', None)
+    if env is not None: os.environ['TRUSTED_PROXY_SECRET'] = env
+    if file is not None: os.environ['TRUSTED_PROXY_SECRET_FILE'] = file
+def write(name, text):
+    path = os.path.join(folder, name)
+    with open(path, 'w') as handle: handle.write(text)
+    return path
+unreadable = write('unreadable', 'f' * 40); os.chmod(unreadable, 0)
+states = {
+    'unset': dict(),
+    'empty': dict(env=''),
+    'whitespace': dict(env='   \t '),
+    '31 characters': dict(env='r' * 31),
+    'missing file': dict(file=os.path.join(folder, 'absent')),
+    'empty file': dict(file=write('empty', '')),
+    'whitespace file': dict(file=write('blank', ' \n')),
+    '31-character file': dict(file=write('short', 'f' * 31 + '\n')),
+    'folder as file': dict(file=folder),
+    'file over 4096': dict(file=write('long', 'f' * 4097)),
+    # a file that cannot be used never falls back to the environment value
+    'bad file beside a good environment value': dict(env='r' * 40, file=write('short2', 'x')),
+}
+if os.geteuid() != 0:          # root reads through mode 0
+    states['unreadable file'] = dict(file=unreadable)
+sends = {'no header': {}, 'empty header': {'X-Mycelium-Proxy-Secret': ''}, 'blank header': {'X-Mycelium-Proxy-Secret': ' '},
+         'the short value itself': {'X-Mycelium-Proxy-Secret': 'r' * 31}, 'a guess': {'X-Mycelium-Proxy-Secret': 'g' * 40}}
+before = len(db.list_users())
+for state, how in states.items():
+    source(**how)
+    for sent, extra in sends.items():
+        for identity in (linked, fresh):
+            got = m.app.test_client().get('/ui/api/session', headers={**identity, **extra}, base_url='https://admin.example')
+            assert got.status_code == 401, (state, sent, identity['X-Authentik-Username'], got.status_code)
+    assert len(db.list_users()) == before, state
+assert db.get_user_by_username('newcomer') is None
+# The same requests do sign in once a usable secret is configured and sent: the refusals above are the secret's doing.
+source(env='r' * 40)
+ok = {'X-Mycelium-Proxy-Secret': 'r' * 40}
+assert m.app.test_client().get('/ui/api/session', headers={**linked, **ok}, base_url='https://admin.example').json['user']['id'] == admin
+source(file=write('good', 'f' * 40 + '\n'))
+assert m.app.test_client().get('/ui/api/session', headers={**linked, **ok}, base_url='https://admin.example').status_code == 401
+assert m.app.test_client().get('/ui/api/session', headers={**linked, 'X-Mycelium-Proxy-Secret': 'f' * 40}, base_url='https://admin.example').json['user']['id'] == admin
+assert len(db.list_users()) == before
+# One request decides once. Replace the secret between the sign-in and the account lookup: the request
+# must not end up half proxy, half username. 'boss' is a native admin; the caller is a proxy user who
+# merely has the same name.
+boss = db.create_user("boss", "disabled", role="admin")
+caller = {'X-Authentik-Username': 'boss', 'X-Authentik-Uid': 'someone-else', 'X-Mycelium-Proxy-Secret': 'f' * 40}
+real, reads = auth._proxy_secret, []
+def rotating():
+    reads.append(1)
+    return real() if len(reads) == 1 else 'n' * 40
+auth._proxy_secret = rotating
+got = m.app.test_client().get('/ui/api/session', headers=caller, base_url='https://admin.example')
+auth._proxy_secret = real
+assert len(reads) == 1, reads                                   # asked once, however often the request needs the answer
+assert got.status_code == 200 and got.json['user']['id'] != boss and got.json['user']['role'] == 'user', got.json
+# And if a second decision ever did differ, the username is still not a way in.
+answers = iter(['boss'])
+real_user = auth._proxy_user
+auth._proxy_user = lambda: next(answers, None)
+client = m.app.test_client()
+got = client.get('/ui/api/session', headers=caller, base_url='https://admin.example')
+auth._proxy_user = real_user
+assert got.status_code == 401, got.json
+with client.session_transaction() as kept:
+    assert not kept.get('user_id') and not kept.get('user')
+assert db.get_user(boss)['role'] == 'admin'
+print('OK')
+'''
+    scratch = tmp_path / "secrets"
+    scratch.mkdir()
+    env = {"PATH": os.environ.get("PATH", ""), "DB_PATH": str(tmp_path / "nosecret.db"), "SCRATCH": str(scratch),
+           "AUTH_ENABLED": "true", "AUTH_SESSION_SECRET": "s" * 40, "TORBOX_API_KEY": "test",
+           "MEDIA_PATH": str(tmp_path), "SPORE_MEDIA_PATH": str(tmp_path), "LITE_MODE": "true",
+           "INSECURE_ALLOW_ANON": "false", "TRUSTED_PROXY_NETWORKS": "127.0.0.1/32",
+           "TRUSTED_PROXY_AUTH": "true", "TRUSTED_PROXY_AUTH_HOSTS": "admin.example",
+           "TRUSTED_PROXY_USER_HEADER": "X-Authentik-Username",
+           "TRUSTED_PROXY_SUBJECT_HEADER": "X-Authentik-Uid",
+           "TRUSTED_PROXY_IDENTITY_NAMESPACE": "https://identity.example"}
     result = subprocess.run([sys.executable, "-c", script], cwd=ROOT, env=env,
                             capture_output=True, text=True, timeout=120)
     assert result.returncode == 0 and "OK" in result.stdout, result.stdout[-500:] + result.stderr[-2000:]
