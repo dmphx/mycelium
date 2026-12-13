@@ -15,10 +15,10 @@ import request_execution_plans as plans
 import request_plan_refresh as refresh
 from test_request_execution_plans import env, digest
 
-FIXTURE=Path(__file__).parent/'fixtures/destination-fence-model-v30-public-path-spelling.json'
-FIXTURE_SHA='29de152c79e004ebed6515a5c6b18894a218c95968996df903326f165356dce0'
-INVENTORY=FIXTURE.with_name('destination-path-inventory-v30-public-path-spelling.json')
-INVENTORY_SHA='2123e09f782d7360bbd74a274c35873c8e0eb0f2a309171b5549596d01190061'
+FIXTURE=Path(__file__).parent/'fixtures/destination-fence-model-v31-internal-spore-listing.json'
+FIXTURE_SHA='4e6015c541813f0e452fe704eb40692d0ba5b95694afb39274edea3f1a71d73a'
+INVENTORY=FIXTURE.with_name('destination-path-inventory-v31-internal-spore-listing.json')
+INVENTORY_SHA='4cf3023b87d8a30e9dd61bb6d9187a455cd874324219cada240d20a9580a95f4'
 MODEL=json.loads(FIXTURE.read_text())
 MEMBERS=[(kind,member) for kind in ('writer','reader') for member in MODEL[kind+'s']]
 
@@ -812,6 +812,20 @@ def test_spore_tree_initializing_inventory_keeps_prior_scope_and_exact_parent():
 
 def test_v30_repins_only_the_public_path_spelling():
     parent=INVENTORY.with_name('destination-path-inventory-v29-spore-tree-initializing.json')
+    before=json.loads(parent.read_bytes());current=json.loads(INVENTORY.with_name('destination-path-inventory-v30-public-path-spelling.json').read_bytes())
+    assert current['parent_inventory_sha256']==hashlib.sha256(parent.read_bytes()).hexdigest()
+    assert current['added_audited_paths']==[]
+    assert {x['path'] for x in current['reviewed_source_changes']}=={'auth.py'}
+    changed=[a['path'] for a,b in zip(current['audited_python_files'],before['audited_python_files'],strict=True) if a!=b]
+    assert changed==['auth.py']
+    assert [a['path'] for a in current['audited_python_files']]==[b['path'] for b in before['audited_python_files']]
+    assert current['static_sink_calls']==before['static_sink_calls']
+    for key in ['omitted_runtime_domains','required_before_live_authority','runtime_completeness','source_search_is_completeness_proof','model_qualification_only']:
+        assert current[key]==before[key]
+
+
+def test_v31_repins_only_the_request_line_and_listing_rules():
+    parent=INVENTORY.with_name('destination-path-inventory-v30-public-path-spelling.json')
     before=json.loads(parent.read_bytes());current=json.loads(INVENTORY.read_bytes())
     assert current['parent_inventory_sha256']==hashlib.sha256(parent.read_bytes()).hexdigest()
     assert current['added_audited_paths']==[]

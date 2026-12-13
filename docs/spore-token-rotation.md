@@ -135,3 +135,21 @@ routes it. `auth.py` therefore serves a no-login path only when the request
 line spells it plainly: an encoded slash (`%2F`), an encoded or literal
 backslash, or a parent segment (`..`, `%2E%2E`) on a public prefix answers 404.
 This is the application's own copy of the refusal the Traefik routers carry.
+
+The request line must also name a path the usual way, with one leading slash.
+HTTP allows `GET http://host/path`, and servers tolerate `GET http:path` and
+`GET path`. A proxy sees no path in the last two, so none of its path rules
+apply, while gunicorn and Flask route all of them as `/path`. Any request line
+that does not start with a single `/` answers 404, on every route, with or
+without login.
+
+## The Spore listing is internal
+
+`/spore-nfs/tree` and `/spore-nfs/size/<token>` name stream tokens and have no
+login. Their only readers connect straight to the application: the spore-nfs
+process in the container, and host maintenance jobs. `auth.py` answers 404 for
+`/spore-nfs/` whenever the request carries a proxy header (`X-Forwarded-*`,
+`X-Real-Ip`, `Forwarded`, `Via`). A reverse proxy always adds these and a
+client cannot remove them, so the listing stays closed whatever path rule the
+proxy applied, and whatever Host the request named. `/stream/` and
+`/spore-stream/` still arrive through the proxy by design.

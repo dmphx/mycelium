@@ -398,10 +398,52 @@ def _plain_public_path(path: str):
     return None
 
 
+_ORIGIN_FORM_RE = re.compile(r"/(?![/\\])")
+
+
+def _origin_form_only():
+    """Answer 404 unless the request line names a path the usual way: one leading slash.
+
+    HTTP also allows "GET http://host/path", and servers tolerate "GET http:path" and
+    "GET path". A proxy sees no path in the last two, so its path rules, including the
+    ones that keep /spore-nfs off the internet, do not apply; gunicorn and Flask then
+    route all of them as /path. A doubled leading slash is collapsed the same way.
+    No client of this application sends anything but the plain form.
+    """
+    raw = request.environ.get("RAW_URI")
+    if isinstance(raw, str) and not _ORIGIN_FORM_RE.match(raw):
+        return "Not found", 404
+    return None
+
+
+_PROXY_HEADERS = ("X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Forwarded-Port",
+                  "X-Forwarded-Server", "X-Real-Ip", "Forwarded", "Via")
+
+
+def _spore_listing_is_internal():
+    """Answer 404 for /spore-nfs/ when the request came through a proxy.
+
+    The listing names every stream token and has no login, because its only readers
+    are the spore-nfs process in this container and host maintenance jobs, which all
+    connect straight to the application. Nothing legitimate reaches it through a
+    reverse proxy, and a proxy always marks what it forwards; a client cannot remove
+    that mark. So this holds whatever path rule the proxy did or did not apply.
+    """
+    path = request.path
+    if path != "/spore-nfs" and not path.startswith("/spore-nfs/"):
+        return None
+    if any(request.headers.get(name) is not None for name in _PROXY_HEADERS):
+        return "Not found", 404
+    return None
+
+
 def install_before_request(app) -> None:
     """Apply auth as a before_request hook so every UI route is covered."""
     @app.before_request
     def _enforce():
+        refused = _origin_form_only() or _spore_listing_is_internal()
+        if refused is not None:
+            return refused
         if not is_enabled():
             return None
         if request.endpoint == "integration_v1.dispatch":

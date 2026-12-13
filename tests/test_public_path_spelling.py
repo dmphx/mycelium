@@ -84,3 +84,65 @@ def test_a_signed_in_path_keeps_its_usual_answer(client):
     assert ask(client, "/ui/x%2Fy").status_code == 302
     assert ask(client, "/%2Fspore-nfs/tree").status_code == 302, "decodes to //spore-nfs/tree, which is not public"
     assert client.get("/ui/api/items", environ_overrides={"RAW_URI": "/ui/api/items"}).status_code == 401
+
+
+@pytest.mark.parametrize("raw,decoded", [
+    ("http:spore-nfs/tree", "spore-nfs/tree"),
+    ("spore-nfs/tree", "spore-nfs/tree"),
+    ("h:spore-nfs/tree", "spore-nfs/tree"),
+    ("http://requests.example/spore-nfs/tree", "/spore-nfs/tree"),
+    ("http:/spore-nfs/tree", "/spore-nfs/tree"),
+    ("//spore-nfs/tree", "//spore-nfs/tree"),
+    ("/\\spore-nfs/tree", "/spore-nfs/tree"),
+    ("http:stream/0123456789abcdef", "stream/0123456789abcdef"),
+    ("http:webhook", "webhook"),
+    ("http:ui/api/items", "ui/api/items"),
+    ("*", "*"),
+    ("", "/spore-nfs/tree"),
+])
+def test_a_request_line_that_is_not_a_plain_path_is_not_found(client, raw, decoded):
+    """A proxy sees no path in "GET http:spore-nfs/tree", so its fence does not apply; the server routes it anyway."""
+    response = client.get(decoded, environ_overrides={"RAW_URI": raw, "PATH_INFO": decoded})
+    assert response.status_code == 404 and b"served" not in response.data
+
+
+def test_the_request_line_rule_holds_with_login_switched_off(client, monkeypatch):
+    monkeypatch.setattr(auth, "is_enabled", lambda: False)
+    assert client.get("/spore-nfs/tree", environ_overrides={"RAW_URI": "http:spore-nfs/tree"}).status_code == 404
+    assert client.get("/spore-nfs/tree", environ_overrides={"RAW_URI": "/spore-nfs/tree"}).status_code == 200
+
+
+def test_a_server_that_gives_no_request_line_is_not_refused(client):
+    assert client.get("/spore-nfs/tree").status_code == 200
+
+
+@pytest.mark.parametrize("header", ["X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Forwarded-Port",
+                                    "X-Forwarded-Server", "X-Real-Ip", "Forwarded", "Via"])
+@pytest.mark.parametrize("path", ["/spore-nfs/tree", "/spore-nfs/size/0123456789abcdef", "/spore-nfs/", "/spore-nfs"])
+def test_the_spore_listing_is_not_served_through_a_proxy(client, path, header):
+    """Whatever path the proxy matched, and whatever Host it carried: a forwarded request gets no listing."""
+    response = client.get(path, headers={header: "203.0.113.7", "Host": "requests.onyx-platform.com"},
+                          environ_overrides={"RAW_URI": path})
+    assert response.status_code == 404 and b"served" not in response.data
+
+
+def test_an_empty_proxy_header_still_counts(client):
+    assert client.get("/spore-nfs/tree", headers={"X-Forwarded-For": ""}).status_code == 404
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1:8088", "172.20.5.20:8088", "requests.onyx-platform.com"])
+def test_the_spore_listing_is_served_to_a_direct_caller(client, host):
+    response = client.get("/spore-nfs/tree", headers={"Host": host}, environ_overrides={"RAW_URI": "/spore-nfs/tree"})
+    assert response.status_code == 200
+
+
+def test_the_proxy_rule_holds_with_login_switched_off(client, monkeypatch):
+    monkeypatch.setattr(auth, "is_enabled", lambda: False)
+    assert client.get("/spore-nfs/tree", headers={"X-Forwarded-For": "203.0.113.7"}).status_code == 404
+
+
+@pytest.mark.parametrize("path", ["/stream/0123456789abcdef", "/spore-stream/0123456789abcdef", "/webhook", "/health"])
+def test_other_public_paths_are_still_served_through_the_proxy(client, path):
+    """Players and webhooks arrive through the proxy by design; only the listing is internal."""
+    response = client.get(path, headers={"X-Forwarded-For": "203.0.113.7"}, environ_overrides={"RAW_URI": path})
+    assert response.status_code == 200
