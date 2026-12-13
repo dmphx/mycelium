@@ -146,17 +146,41 @@ _NO_PROXY_IDENTITY_PATHS = ("/webhook", "/torbox-webhook", "/health", "/healthz"
 _PROXY_SECRET_MIN_LENGTH = 32
 
 
+_proxy_secret_complaint = [0.0]
+
+
+def _proxy_secret_unusable(why: str) -> str:
+    """Proxy sign-in is configured but cannot work. Say so, at most once a minute, and never the value."""
+    import time
+    now = time.monotonic()
+    if now - _proxy_secret_complaint[0] >= 60 or not _proxy_secret_complaint[0]:
+        _proxy_secret_complaint[0] = now
+        log.error("TRUSTED_PROXY_AUTH is on but the proxy secret is unusable (%s): "
+                  "every proxy sign-in is refused until it is fixed", why)
+    return ""
+
+
 def _proxy_secret() -> str:
-    """The value only the authenticating router knows. Read from a file when one is named."""
+    """The value only the authenticating router knows. Read from a file when one is named.
+
+    An unreadable, empty or short secret refuses every proxy sign-in, and is
+    logged: a silent refusal looks the same as a client that sent no identity.
+    """
     import os
     path = os.environ.get("TRUSTED_PROXY_SECRET_FILE", "")
     if path:
         try:
             with open(path, encoding="utf-8") as handle:
-                return handle.read(4096).strip()
-        except (OSError, UnicodeDecodeError):
-            return ""
-    return os.environ.get("TRUSTED_PROXY_SECRET", "").strip()
+                secret = handle.read(4096).strip()
+        except (OSError, UnicodeDecodeError) as error:
+            return _proxy_secret_unusable(f"cannot read TRUSTED_PROXY_SECRET_FILE: {type(error).__name__}")
+    else:
+        secret = os.environ.get("TRUSTED_PROXY_SECRET", "").strip()
+        if not secret:
+            return _proxy_secret_unusable("neither TRUSTED_PROXY_SECRET_FILE nor TRUSTED_PROXY_SECRET is set")
+    if len(secret) < _PROXY_SECRET_MIN_LENGTH:
+        return _proxy_secret_unusable(f"shorter than {_PROXY_SECRET_MIN_LENGTH} characters")
+    return secret
 
 
 def _proxy_identity_allowed() -> bool:
@@ -175,7 +199,7 @@ def _proxy_identity_allowed() -> bool:
         if path == prefix or path.startswith(prefix + "/"):
             return False
     secret = _proxy_secret()
-    if len(secret) < _PROXY_SECRET_MIN_LENGTH:
+    if not secret:
         return False
     sent = request.headers.get(os.environ.get("TRUSTED_PROXY_SECRET_HEADER", "X-Mycelium-Proxy-Secret")) or ""
     return hmac.compare_digest(sent.encode("utf-8", "surrogatepass"), secret.encode("utf-8"))
