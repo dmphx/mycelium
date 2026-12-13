@@ -143,3 +143,52 @@ def test_the_secret_is_compared_in_constant_time_on_bytes(monkeypatch):
     assert _asked("/ui/api/session", SECRET) is True and _asked("/ui/api/session", "é" * 40) is False
     assert calls == [(SECRET.encode(), SECRET.encode()), (("é" * 40).encode(), SECRET.encode())]
 
+
+class _Settings:
+    """Only what _proxy_user asks for; whatever another test file left in auth.settings does not matter."""
+    @staticmethod
+    def get(key, default=None):
+        return {"TRUSTED_PROXY_AUTH": True, "TRUSTED_PROXY_USER_HEADER": "X-User"}.get(key, default)
+
+
+def test_one_request_decides_once_even_if_the_secret_changes_meanwhile(monkeypatch):
+    import flask
+    monkeypatch.setattr(auth, "settings", _Settings())
+    monkeypatch.setattr(auth, "_ip_in_trusted", lambda addr: True)
+    import config
+    monkeypatch.setattr(config, "TRUSTED_PROXY_AUTH_HOSTS", "", raising=False)
+    monkeypatch.setattr(config, "TRUSTED_PROXY_IDENTITY_NAMESPACE", "", raising=False)
+    monkeypatch.setenv("TRUSTED_PROXY_SECRET", SECRET)
+    app = flask.Flask("probe")
+    headers = {"X-User": "someone", "X-Mycelium-Proxy-Secret": SECRET}
+    with app.test_request_context("/ui/api/session", headers=headers):
+        assert auth._proxy_user() == "someone"
+        monkeypatch.setenv("TRUSTED_PROXY_SECRET", "n" * 40)        # rotated mid-request
+        assert auth._proxy_user() == "someone"
+    with app.test_request_context("/ui/api/session", headers=headers):
+        assert auth._proxy_user() is None                           # the next request sees the new secret
+        monkeypatch.setenv("TRUSTED_PROXY_SECRET", SECRET)
+        assert auth._proxy_user() is None
+
+
+def test_the_secret_is_not_read_for_a_request_the_cheaper_rules_already_refuse(monkeypatch):
+    """Wrong host or an address that is not the proxy: refused before the secret file is opened."""
+    import flask
+    import config
+    monkeypatch.setattr(auth, "settings", _Settings())
+    monkeypatch.setattr(config, "TRUSTED_PROXY_AUTH_HOSTS", "admin.example", raising=False)
+    monkeypatch.setattr(config, "TRUSTED_PROXY_IDENTITY_NAMESPACE", "", raising=False)
+    read = []
+    monkeypatch.setattr(auth, "_proxy_secret", lambda: read.append(1) or SECRET)
+    app = flask.Flask("probe")
+    headers = {"X-User": "someone", "X-Mycelium-Proxy-Secret": SECRET}
+    monkeypatch.setattr(auth, "_ip_in_trusted", lambda addr: True)
+    with app.test_request_context("/ui/api/session", headers=headers, base_url="https://other.example"):
+        assert auth._proxy_user() is None and read == []
+    monkeypatch.setattr(auth, "_ip_in_trusted", lambda addr: False)
+    with app.test_request_context("/ui/api/session", headers=headers, base_url="https://admin.example"):
+        assert auth._proxy_user() is None and read == []
+    monkeypatch.setattr(auth, "_ip_in_trusted", lambda addr: True)
+    with app.test_request_context("/ui/api/session", headers=headers, base_url="https://admin.example"):
+        assert auth._proxy_user() == "someone" and read == [1]
+

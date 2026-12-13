@@ -16,9 +16,9 @@ import request_plan_refresh as refresh
 from test_request_execution_plans import env, digest
 
 FIXTURE=Path(__file__).parent/'fixtures/destination-fence-model-v31-proxy-identity-secret.json'
-FIXTURE_SHA='a1f99e002cb28d16abc0e36b1e8d10121789478e17946df619a5e3a61aa10564'
+FIXTURE_SHA='58983363f26b98da10132530830d3a2daf02d248e6a0e37e53729f8425821a2d'
 INVENTORY=FIXTURE.with_name('destination-path-inventory-v31-proxy-identity-secret.json')
-INVENTORY_SHA='c8811a93261e45063e7492e983b0714a823196ad77caa926b4bbb462fb426322'
+INVENTORY_SHA='7d6d48bd6d3d5c9592b5505368e31ae9205d2fffcab47d62bf6bc2e462c6af01'
 MODEL=json.loads(FIXTURE.read_text())
 MEMBERS=[(kind,member) for kind in ('writer','reader') for member in MODEL[kind+'s']]
 
