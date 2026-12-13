@@ -99,7 +99,9 @@ The v30 inventory re-pins `app.py`, `config.py`, `db.py`, `integration_api.py`,
 `INTEGRATION_REQUEST_WRITES=true`. `monitor.py` and `app.py` also keep a selected-season
 monitoring scope through processing and never narrow a shared one, whatever mode a later
 request or a processed release carries; `db.py` reads, merges and writes that
-`monitored_series` row in one transaction, through the same calls as before. That route is a new caller of the existing
+`monitored_series` row in one transaction, through the same calls as before. A selected row
+that also receives a future request keeps both: the additive `future_from` column holds the date
+from which every other season is monitored, and code that does not read it sees a selected row. That route is a new caller of the existing
 `native_and_compat_dispatch` writer group, so `integration_api.py` joins that
 group's sources; the group stays unfenced. Sink membership is unchanged and only
 line numbers move; runtime completeness stays UNPROVED.

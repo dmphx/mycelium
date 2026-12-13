@@ -1401,6 +1401,32 @@ else:
 assert row('tt0464646') == ('selected', '1,4')
 db.upsert_monitored_series('tt0464646', 4646, 'Raced Show', [2], monitor_mode='selected', merge=monitor.shared_request)
 assert row('tt0464646') == ('selected', '1,2,4')
+
+# A future request and a selected one keep both coverages on the one row, in either order.
+def kept(imdb_id):
+    with db._connect() as conn:
+        return tuple(conn.execute('SELECT monitor_mode, seasons, added_at_date, future_from FROM monitored_series '
+                                  'WHERE imdb_id=?', (imdb_id,)).fetchone())
+real._kick_off_processing('Both Show', 'tt0474747', 'tv', 4747, 'selected', [1])
+assert kept('tt0474747')[:2] == ('selected', '1') and kept('tt0474747')[3] is None, kept('tt0474747')
+made = kept('tt0474747')[2]
+real._kick_off_processing('Both Show', 'tt0474747', 'tv', 4747, 'future', [], future_starts_on='2031-05-06')
+assert kept('tt0474747') == ('selected', '1', made, '2031-05-06'), kept('tt0474747')
+real._kick_off_processing('Both Show', 'tt0474747', 'tv', 4747, 'future', [], future_starts_on='2031-03-04')
+real._kick_off_processing('Both Show', 'tt0474747', 'tv', 4747, 'selected', [3])
+assert kept('tt0474747') == ('selected', '1,3', made, '2031-03-04'), kept('tt0474747')
+# Processing an episode fetched for the future part leaves the row as it is.
+monitor.add_series('tt0474747', 'Both Show', [5])
+assert kept('tt0474747') == ('selected', '1,3', made, '2031-03-04'), kept('tt0474747')
+real._kick_off_processing('Other Show', 'tt0484848', 'tv', 4848, 'future', [], future_starts_on='2031-05-06')
+real._kick_off_processing('Other Show', 'tt0484848', 'tv', 4848, 'selected', [2])
+assert kept('tt0484848') == ('selected', '2', '2031-05-06', '2031-05-06'), kept('tt0484848')
+# All covers both, and the date goes with it.
+real._kick_off_processing('Other Show', 'tt0484848', 'tv', 4848, 'all', [])
+assert kept('tt0484848')[:2] == ('all', '1,2,3,4,5') and kept('tt0484848')[3] is None, kept('tt0484848')
+# A plain write, as the importers make, leaves the column alone.
+db.upsert_monitored_series('tt0474747', 4747, 'Both Show', [1, 3], monitor_mode='selected')
+assert kept('tt0474747')[3] == '2031-03-04'
 print('SELECTED_SCOPE_KEPT_PASS')
 '''
     env = {k: v for k, v in os.environ.items() if k in ('PATH', 'HOME', 'TMPDIR')}

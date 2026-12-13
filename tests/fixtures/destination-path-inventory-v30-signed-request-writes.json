@@ -56,11 +56,11 @@
       "source_files": [
         {
           "path": "monitor.py",
-          "sha256": "d1f295ca9ab4568488d8ee8fe5567456448d80d54bee012da6be49bd74a43d92"
+          "sha256": "ea24cd716f2201652a58866f50dd38c51a38e207423b4ffd4a02fcad6fe7d10b"
         },
         {
           "path": "db.py",
-          "sha256": "9762dee56df28c6b503a78d750b6f4c213d0d5f78d6415980b3ad80c8b2788fe"
+          "sha256": "e316e32ae31e2ada6d5b9e95e5450978802a2575d35facc56cada027e08646a0"
         }
       ],
       "finding": "IMDb-keyed upsert and metadata refresh can change seasons independently of exact native request.",
@@ -380,7 +380,7 @@
     },
     {
       "path": "db.py",
-      "sha256": "9762dee56df28c6b503a78d750b6f4c213d0d5f78d6415980b3ad80c8b2788fe"
+      "sha256": "e316e32ae31e2ada6d5b9e95e5450978802a2575d35facc56cada027e08646a0"
     },
     {
       "path": "debrid.py",
@@ -508,7 +508,7 @@
     },
     {
       "path": "monitor.py",
-      "sha256": "d1f295ca9ab4568488d8ee8fe5567456448d80d54bee012da6be49bd74a43d92"
+      "sha256": "ea24cd716f2201652a58866f50dd38c51a38e207423b4ffd4a02fcad6fe7d10b"
     },
     {
       "path": "mp4_faststart.py",
@@ -992,31 +992,31 @@
     },
     {
       "path": "db.py",
-      "line": 1038,
+      "line": 1045,
       "function": "get_series_folder_imdb_map",
       "call": "r['strm_path'].replace"
     },
     {
       "path": "db.py",
-      "line": 1716,
+      "line": 1723,
       "function": "_escape_like",
       "call": "s.replace"
     },
     {
       "path": "db.py",
-      "line": 1716,
+      "line": 1723,
       "function": "_escape_like",
       "call": "s.replace('\\\\', '\\\\\\\\').replace"
     },
     {
       "path": "db.py",
-      "line": 1716,
+      "line": 1723,
       "function": "_escape_like",
       "call": "s.replace('\\\\', '\\\\\\\\').replace('%', '\\\\%').replace"
     },
     {
       "path": "db.py",
-      "line": 2533,
+      "line": 2540,
       "function": "find_virtual_item_by_plex_path",
       "call": "str(path or '').replace"
     },
@@ -1250,31 +1250,31 @@
     },
     {
       "path": "monitor.py",
-      "line": 168,
+      "line": 219,
       "function": "add_series",
       "call": "db.upsert_monitored_series"
     },
     {
       "path": "monitor.py",
-      "line": 242,
+      "line": 293,
       "function": "_check_one_series",
       "call": "db.update_monitored_series"
     },
     {
       "path": "monitor.py",
-      "line": 246,
+      "line": 297,
       "function": "_check_one_series",
       "call": "db.update_monitored_series"
     },
     {
       "path": "monitor.py",
-      "line": 260,
+      "line": 311,
       "function": "_check_one_series",
       "call": "db.update_monitored_series"
     },
     {
       "path": "monitor.py",
-      "line": 264,
+      "line": 315,
       "function": "_check_one_series",
       "call": "db.update_monitored_series"
     },
@@ -1928,7 +1928,7 @@
     {
       "path": "db.py",
       "old_sha256": "769fef587b4cc402e803f23ab0033d16f1f347262d57f0e878a876cce4c93063",
-      "new_sha256": "9762dee56df28c6b503a78d750b6f4c213d0d5f78d6415980b3ad80c8b2788fe"
+      "new_sha256": "e316e32ae31e2ada6d5b9e95e5450978802a2575d35facc56cada027e08646a0"
     },
     {
       "path": "integration_api.py",
@@ -1938,7 +1938,7 @@
     {
       "path": "monitor.py",
       "old_sha256": "5d944f94c5c6f94923915f823071f06247d22601a22075547d52fe6767d79450",
-      "new_sha256": "d1f295ca9ab4568488d8ee8fe5567456448d80d54bee012da6be49bd74a43d92"
+      "new_sha256": "ea24cd716f2201652a58866f50dd38c51a38e207423b4ffd4a02fcad6fe7d10b"
     },
     {
       "path": "request_intents.py",
