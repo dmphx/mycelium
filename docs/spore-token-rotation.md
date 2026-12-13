@@ -44,9 +44,18 @@ tool therefore does not rely on the probe. Every changing mode (`--apply`,
 before the run:
 
 ```
-docker inspect --format '{{.State.Status}} {{.State.Running}} {{.State.Pid}}' mycelium > app-state \
-  || echo absent > app-state
+if out=$(docker inspect --format '{{.State.Status}} {{.State.Running}} {{.State.Pid}}' mycelium 2>&1); then
+    printf '%s\n' "$out" > app-state
+elif printf '%s' "$out" | grep -q 'No such object'; then
+    echo absent > app-state
+else
+    rm -f app-state; echo "docker could not be asked: $out" >&2
+fi
 ```
+
+Write `absent` only when docker itself said there is no such container. Any
+other failure (no access to the socket, a wrong `DOCKER_HOST`, a mistyped
+name) proves nothing and must leave no file.
 
 It refuses unless the file is a regular file written in the last ten minutes
 that reads `exited false 0`, `created false 0`, `dead false 0` or `absent`.
@@ -79,9 +88,11 @@ reverse.
 ### What is checked before the first write
 
 - `--db` must be an existing database file. The tool never creates one.
-- `--media-root` and `--spore-root` must exist, and between them hold at least
-  one file that carries a token from the plan. A run that would do nothing is
-  refused, never reported clean. `--verify` fails on such folders too.
+- `--media-root` and `--spore-root` must each exist and each hold at least one
+  file that carries a token from the plan: a `.strm` under the first, a
+  `.minfo` or fast-start file under the second. The staging folder is shared
+  by every pool and does not count. A run that would do nothing is refused,
+  never reported clean, and `--verify` fails on such folders too.
 - The plan must be the one the database recorded. The table
   `spore_token_rotations` holds a random plan id, an item count and a state
   (`started`, `rotated`, `rolled_back`), never a token. `--resume` acts on a
@@ -90,10 +101,11 @@ reverse.
   accepts `rolled_back`, for the other pool's pass. Anything else is refused:
   a plan the database never recorded, a plan whose tokens the database does
   not hold, a second `--apply` while one is unfinished.
-- Sidecars and names are judged in the dry run. A `.json` sidecar that does
-  not name its own token (`*_sidecar_foreign`) was already ignored by the
-  application; it keeps its bytes and follows its name. A sidecar that cannot
-  be rewritten exactly, or a new name that is already taken
+- Sidecars and names are judged in the dry run. A readable `.json` sidecar
+  that does not name its own token (`*_sidecar_foreign`) was already ignored by
+  the application; it keeps its bytes and follows its name. A sidecar that
+  cannot be read, is too large, or cannot be rewritten exactly, or a new name
+  that is already taken
   (`*_sidecar_unrewritable`, `*_target_exists`), makes `--apply` refuse before
   anything is written; the dry run lists them under "--apply would refuse".
   During `--resume` and `--rollback` they are left in place and reported by
@@ -111,8 +123,9 @@ later passes find the database already rotated and only move files. A path
 that exists on two pools has a shadowed copy; both are rewritten this way. Run
 `--verify DIR` against every pool. It fails on any old token and on a `.strm`
 it cannot read; rows that have no `.strm` are counted, not judged, because many
-items never had one. A `--token` rotation is run only against the pool that
-holds that item's files; the other pool has nothing to move and is refused.
+items never had one. A `--token` rotation is run only against a pool that
+holds both that item's `.strm` and its `.minfo` or fast-start file; a pool
+that lacks either is refused.
 
 The running-app check uses `LISTEN_PORT`, as the application does.
 

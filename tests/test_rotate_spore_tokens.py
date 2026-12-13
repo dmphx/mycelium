@@ -240,11 +240,18 @@ def test_rollback_restores_the_old_tokens_everywhere(lib):
 
 
 def test_only_named_tokens_rotate(lib):
-    assert apply(lib, "--token", B) == 0
+    assert apply(lib, "--token", C) == 0
     tokens = lib.tokens()
-    assert tokens[0] == A and tokens[2] == C and tokens[1] != B
-    assert lib.strm[A].read_text() == HOST + A and lib.strm[B].read_text() == HOST + tokens[1]
-    assert (lib.spore / ".fsh" / f"{A}.fsh").exists()
+    assert tokens[0] == A and tokens[1] == B and tokens[2] != C
+    assert lib.strm[A].read_text() == HOST + A and lib.strm[C].read_text() == HOST + tokens[2]
+    assert (lib.spore / ".fsh" / f"{A}.fsh").exists() and (lib.spore / ".fsh" / f"{tokens[2]}.fsh").exists()
+
+
+def test_a_named_item_with_no_file_under_the_spore_root_is_refused(lib):
+    """B has a .strm and staging files only: nothing shows that --spore-root is the right folder."""
+    before = lib.snapshot()
+    assert apply(lib, "--token", B) == 1
+    assert lib.snapshot() == before and lib.tokens() == [A, B, C] and not lib.work.exists()
 
 
 def test_an_unknown_named_token_is_refused(lib, capsys):
@@ -664,3 +671,91 @@ def test_resume_and_rollback_need_the_container_state_too(lib, mode):
     assert tool.main(lib.args(mode, str(lib.work))) == 1
     assert lib.tokens() == tokens
     assert tool.main(lib.args("--verify", str(lib.work))) == 0, "reading needs no proof"
+
+
+# --- Each library root is judged on its own files; staging proves nothing about them ---
+
+def _roots(lib, media, spore, staging):
+    return ["--db", str(lib.db), "--media-root", str(media), "--spore-root", str(spore),
+            "--staging-root", str(staging), "--port", str(free_port()), "--app-state", str(lib.app_state)]
+
+
+def test_a_staging_file_does_not_stand_in_for_empty_library_folders(lib, tmp_path):
+    """Desk 36F-01: empty media and spore folders plus one staging file once rotated the whole database."""
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    before = lib.snapshot()
+    assert tool.main(_roots(lib, empty, empty, lib.staging) + ["--apply", "--work-dir", str(lib.work)]) == 1
+    assert lib.tokens() == [A, B, C] and lib.snapshot() == before and not lib.work.exists()
+
+
+@pytest.mark.parametrize("mode", ["--resume", "--rollback", "--verify"])
+def test_an_empty_second_pool_is_not_clean_even_with_staging_files(lib, tmp_path, mode):
+    assert apply(lib) == 0
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    before, tokens = lib.snapshot(), lib.tokens()
+    assert tool.main(_roots(lib, empty, empty, lib.staging) + [mode, str(lib.work)]) == 1
+    assert lib.snapshot() == before and lib.tokens() == tokens
+
+
+@pytest.mark.parametrize("which", ["media", "spore"])
+@pytest.mark.parametrize("state", ["missing", "empty"])
+@pytest.mark.parametrize("mode", ["--apply", "--resume", "--rollback", "--verify"])
+def test_one_wrong_root_is_enough_to_refuse(lib, tmp_path, mode, which, state):
+    """The other root, and staging, still carry the plan: each root must do so itself."""
+    if mode != "--apply":
+        assert apply(lib) == 0
+    wrong = tmp_path / state
+    if state == "empty":
+        wrong.mkdir()
+    before, tokens = lib.snapshot(), lib.tokens()
+    media, spore = (wrong, lib.spore) if which == "media" else (lib.media, wrong)
+    extra = ["--apply", "--work-dir", str(lib.root / "ops/second")] if mode == "--apply" else [mode, str(lib.work)]
+    assert tool.main(_roots(lib, media, spore, lib.staging) + extra) == 1
+    assert lib.snapshot() == before and lib.tokens() == tokens and not (lib.root / "ops/second").exists()
+
+
+def test_verify_names_the_root_that_is_wrong(lib, tmp_path, capsys):
+    assert apply(lib) == 0
+    capsys.readouterr()
+    assert tool.main(_roots(lib, lib.media, tmp_path / "missing", lib.staging) + ["--verify", str(lib.work)]) == 1
+    out = capsys.readouterr().out
+    assert "verify_spore_root_missing_or_without_plan_files: 1" in out and "verify_media_root" not in out
+
+
+# --- A sidecar that cannot be read is never called clean ---
+
+def test_an_oversize_sidecar_is_unrewritable_not_foreign(lib, monkeypatch, capsys):
+    """Desk 36 NB-F1: unread, it may still name the old token."""
+    monkeypatch.setattr(tool, "MAX_SIDECAR", 16)
+    before = lib.snapshot()
+    assert tool.main(lib.args()) == 0
+    out = capsys.readouterr().out
+    assert "fsh_sidecar_unrewritable: 1" in out and "fsh_sidecar_foreign" not in out
+    assert apply(lib) == 1
+    assert lib.snapshot() == before and lib.tokens() == [A, B, C] and not lib.work.exists()
+
+
+def test_a_sidecar_that_turns_unreadable_after_a_rotation_fails_verify(lib, monkeypatch):
+    assert apply(lib) == 0
+    monkeypatch.setattr(tool, "MAX_SIDECAR", 16)
+    assert tool.main(lib.args("--verify", str(lib.work))) == 1
+
+
+# --- Only one unfinished rotation, decided inside the transaction that records it ---
+
+def test_recording_a_second_unfinished_plan_is_refused_in_its_own_transaction(lib):
+    tool.record_start(lib.db, "a" * 32, 3)
+    with pytest.raises(tool.Refused):
+        tool.record_start(lib.db, "b" * 32, 3)
+    conn = sqlite3.connect(lib.db)
+    assert conn.execute(f"SELECT plan_id FROM {tool.MARKER}").fetchall() == [("a" * 32,)]
+    conn.close()
+
+
+def test_the_runbook_writes_absent_only_when_docker_says_so():
+    """Desk 36F-02: `docker inspect ... || echo absent` turned any docker failure into a pass."""
+    text = (_ROOT / "docs" / "spore-token-rotation.md").read_text()
+    assert "|| echo absent" not in text and "||   echo absent" not in text
+    assert "grep -q 'No such object'" in text and "rm -f app-state" in text
