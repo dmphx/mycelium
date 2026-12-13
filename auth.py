@@ -171,15 +171,22 @@ def _proxy_secret() -> str:
     if path:
         try:
             with open(path, encoding="utf-8") as handle:
-                secret = handle.read(4096).strip()
+                secret = handle.read(4097)
         except (OSError, UnicodeDecodeError) as error:
             return _proxy_secret_unusable(f"cannot read TRUSTED_PROXY_SECRET_FILE: {type(error).__name__}")
+        if len(secret) > 4096:      # never compare against a silently cut value
+            return _proxy_secret_unusable("TRUSTED_PROXY_SECRET_FILE is longer than 4096 characters")
+        secret = secret.strip()
     else:
         secret = os.environ.get("TRUSTED_PROXY_SECRET", "").strip()
         if not secret:
             return _proxy_secret_unusable("neither TRUSTED_PROXY_SECRET_FILE nor TRUSTED_PROXY_SECRET is set")
     if len(secret) < _PROXY_SECRET_MIN_LENGTH:
         return _proxy_secret_unusable(f"shorter than {_PROXY_SECRET_MIN_LENGTH} characters")
+    try:
+        secret.encode("utf-8")      # an environment value can carry bytes that are not text
+    except UnicodeEncodeError:
+        return _proxy_secret_unusable("not valid UTF-8")
     return secret
 
 
@@ -208,13 +215,14 @@ def _proxy_identity_allowed() -> bool:
 def _proxy_user() -> str | None:
     if not settings.get("TRUSTED_PROXY_AUTH", False):
         return None
-    if not _proxy_identity_allowed():
-        return None
     import config as _cfg
     allowed = [h.strip().lower() for h in (_cfg.TRUSTED_PROXY_AUTH_HOSTS or "").split(",") if h.strip()]
     if allowed and (request.host or "").split(":")[0].lower() not in allowed:
         return None
     if not _ip_in_trusted(request.remote_addr):
+        return None
+    # Last of the cheap refusals: this one may open the secret file.
+    if not _proxy_identity_allowed():
         return None
     if _cfg.TRUSTED_PROXY_IDENTITY_NAMESPACE and not request.headers.get(_cfg.TRUSTED_PROXY_SUBJECT_HEADER):
         return None
