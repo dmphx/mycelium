@@ -276,3 +276,102 @@ def test_new_tokens_never_collide_with_existing_ones(monkeypatch):
     feed = iter(["aaaaaaaaaaaaaaaa", "1111111111111111", "1111111111111111", "2222222222222222"])
     monkeypatch.setattr(tool.secrets, "token_hex", lambda n: next(feed))
     assert tool.mint([A, B], [A, B]) == [[A, "1111111111111111"], [B, "2222222222222222"]]
+
+
+def _stop_at_sidecar_content(monkeypatch):
+    """Let the sidecar's rename happen, then fail when its content is about to be rewritten."""
+    real = tool._replace_file
+
+    def failing(path, data, keep_mtime):
+        if path.name.endswith(".fsh.identity.json"):
+            raise OSError("stopped between the rename and the rewrite")
+        return real(path, data, keep_mtime)
+
+    monkeypatch.setattr(tool, "_replace_file", failing)
+    return real
+
+
+def test_a_sidecar_renamed_but_not_rewritten_is_finished_by_resume(lib, monkeypatch):
+    real = _stop_at_sidecar_content(monkeypatch)
+    with pytest.raises(OSError):
+        apply(lib)
+    monkeypatch.setattr(tool, "_replace_file", real)
+    plan = dict(json.loads((lib.work / "plan.json").read_text())["pairs"])
+    half = lib.spore / ".fsh" / f"{plan[A]}.fsh.identity.json"
+    assert json.loads(half.read_text())["token"] == A, "named for the new token, still naming the old one"
+    assert tool.main(lib.args("--verify", str(lib.work))) == 1
+    assert tool.main(lib.args("--resume", str(lib.work))) == 0
+    assert json.loads(half.read_text())["token"] == plan[A]
+    assert A.encode() not in lib.bytes_everywhere()
+
+
+def test_a_sidecar_renamed_but_not_rewritten_is_restored_by_rollback(lib, monkeypatch):
+    before, tokens = lib.snapshot(), lib.tokens()
+    real = _stop_at_sidecar_content(monkeypatch)
+    with pytest.raises(OSError):
+        apply(lib)
+    monkeypatch.setattr(tool, "_replace_file", real)
+    assert tool.main(lib.args("--rollback", str(lib.work))) == 0
+    assert lib.snapshot() == before and lib.tokens() == tokens
+
+
+def test_rollback_restores_a_sidecar_whose_content_is_ahead_of_its_name(lib):
+    """The other half state: content already names the new token, the name is still the old one."""
+    before = lib.snapshot()
+    assert apply(lib) == 0
+    plan = dict(json.loads((lib.work / "plan.json").read_text())["pairs"])
+    folder = lib.spore / ".fsh"
+    os.rename(folder / f"{plan[A]}.fsh.identity.json", folder / f"{A}.fsh.identity.json")
+    assert tool.main(lib.args("--verify", str(lib.work))) == 1
+    assert tool.main(lib.args("--rollback", str(lib.work))) == 0
+    assert lib.snapshot() == before
+
+
+def test_verify_fails_on_an_unreadable_strm_and_reports_a_missing_one(lib, capsys):
+    assert apply(lib) == 0
+    lib.strm[B].unlink()
+    capsys.readouterr()
+    assert tool.main(lib.args("--verify", str(lib.work))) == 0
+    assert "verify_rows_without_strm: 1" in capsys.readouterr().out
+    lib.strm[C].write_text("not a stream link")
+    assert tool.main(lib.args("--verify", str(lib.work))) == 1
+    assert "verify_strm_unreadable: 1" in capsys.readouterr().out
+
+
+def test_the_running_app_check_uses_the_apps_own_port_setting(lib, monkeypatch, capsys):
+    with socket.socket() as server:
+        server.bind(("127.0.0.1", 0))
+        server.listen(1)
+        monkeypatch.setenv("LISTEN_PORT", str(server.getsockname()[1]))
+        monkeypatch.setenv("PORT", str(free_port()))
+        args = lib.args("--apply", "--work-dir", str(lib.work))
+        del args[args.index("--port"):args.index("--port") + 2]
+        assert tool.main(args) == 1
+    assert "stop it first" in capsys.readouterr().err and lib.tokens() == [A, B, C]
+
+
+def test_a_second_pool_is_finished_from_the_same_plan(lib, tmp_path):
+    """A library split over two pools: one --apply, then --resume against the other pool's folders."""
+    pool2_media, pool2_spore = tmp_path / "pool2/media", tmp_path / "pool2/plex-media"
+    (pool2_media / "tv/Show/Season 01").mkdir(parents=True)
+    (pool2_spore / "tv/Show/Season 01").mkdir(parents=True)
+    (pool2_spore / ".fsh").mkdir()
+    shadow = pool2_media / "tv/Show/Season 01/Show S01E01.strm"      # same path as pool 1, shadowed
+    only_here = pool2_media / "tv/Show/Season 01/Show S01E02 alt.strm"
+    shadow.write_text(HOST + A)
+    only_here.write_text(HOST + B)
+    minfo = pool2_spore / "tv/Show/Season 01/Show S01E02.minfo"
+    minfo.write_text(f"token={B}\nsize=9\n")
+    (pool2_spore / ".fsh" / f"{B}.fsh").write_bytes(b"pool2")
+    assert apply(lib) == 0
+    new = dict(zip((A, B, C), lib.tokens()))
+    second = ["--db", str(lib.db), "--media-root", str(pool2_media), "--spore-root", str(pool2_spore),
+              "--staging-root", str(tmp_path / "pool2/none"), "--port", str(free_port())]
+    assert tool.main(second + ["--verify", str(lib.work)]) == 1, "the other pool still holds old tokens"
+    assert tool.main(second + ["--resume", str(lib.work)]) == 0
+    assert shadow.read_text() == HOST + new[A] and only_here.read_text() == HOST + new[B]
+    assert minfo.read_text() == f"token={new[B]}\nsize=9\n"
+    assert (pool2_spore / ".fsh" / f"{new[B]}.fsh").read_bytes() == b"pool2"
+    assert lib.tokens() == [new[A], new[B], new[C]], "the database is not rotated twice"
+    assert tool.main(second + ["--verify", str(lib.work)]) == 0
+    assert tool.main(lib.args("--verify", str(lib.work))) == 0

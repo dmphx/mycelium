@@ -207,31 +207,46 @@ def _rewrite_json_token(path: Path, old: str, new: str) -> bytes:
 
 
 def rotate_named(folder: Path, suffixes: tuple, label: str, mapping: dict, write: bool, counts: Counts) -> None:
-    """Rename <old><suffix> to <new><suffix>; JSON sidecars also carry the token inside."""
+    """Rename <old><suffix> to <new><suffix>; a JSON sidecar also carries the token inside.
+
+    The name moves first and the content second. A run that stops between the
+    two leaves a file named for the new token that still names the old one
+    inside; the second half below finishes it, in either direction.
+    """
     if not folder.is_dir() or folder.is_symlink():
         return
+    origin = {new: old for old, new in mapping.items()}
+    changed = False
     for name in sorted(os.listdir(folder)):
         suffix = next((s for s in suffixes if name.endswith(s)), None)
         if suffix is None:
             continue
-        old = name[: -len(suffix)]
-        if old not in mapping:
-            continue
-        source, target = folder / name, folder / (mapping[old] + suffix)
-        if not _regular(source):
-            counts.add(label + "_not_regular")
-            continue
-        counts.add(label + "_to_rotate")
-        if not write:
-            continue
-        if target.exists():
-            raise Refused(f"{label}: a file for the new token {mask(mapping[old])} already exists")
-        if suffix.endswith(".json"):
-            data = _rewrite_json_token(source, old, mapping[old])
-            _replace_file(source, data, keep_mtime=True)
-        os.rename(source, target)
-        counts.add(label + "_rotated")
-    if write and counts.get(label + "_rotated"):
+        stem = name[: -len(suffix)]
+        if stem in mapping:
+            source, target = folder / name, folder / (mapping[stem] + suffix)
+            if not _regular(source):
+                counts.add(label + "_not_regular")
+                continue
+            counts.add(label + "_to_rotate")
+            if not write:
+                continue
+            if target.exists():
+                raise Refused(f"{label}: a file for the new token {mask(mapping[stem])} already exists")
+            os.rename(source, target)
+            changed = True
+            counts.add(label + "_rotated")
+            stem, name = mapping[stem], target.name
+        if stem in origin and suffix.endswith(".json"):
+            path = folder / name
+            if not _regular(path):
+                continue
+            data = _rewrite_json_token(path, origin[stem], stem)
+            if data != path.read_bytes():
+                counts.add(label + "_content_to_rotate")
+                if write:
+                    _replace_file(path, data, keep_mtime=True)
+                    changed = True
+    if changed:
         _sync_folder(folder)
 
 
@@ -333,8 +348,12 @@ def verify(args, pairs: list) -> Counts:
         path = Path(strm_path)
         data = _read_small(path) if path.is_absolute() else None
         parts = strm_token(data) if data is not None else None
-        if parts is None:
-            leftover.add("verify_strm_missing")
+        if not path.is_absolute() or not os.path.lexists(path):
+            # Many rows never had a .strm, and one pool holds only part of the library,
+            # so absence is reported for comparison with the dry run, not judged here.
+            leftover.add("verify_rows_without_strm")
+        elif parts is None:
+            problems.add("verify_strm_unreadable")
         elif parts[1] != token:
             problems.add("verify_strm_disagrees_with_row")
     leftover["problems"] = dict(problems)
@@ -406,7 +425,7 @@ def main(argv=None) -> int:
     ap.add_argument("--spore-root", type=Path, default=Path(os.environ.get("SPORE_MEDIA_PATH", "/data/plex-media")))
     ap.add_argument("--staging-root", type=Path,
                     default=Path(os.environ.get("ENRICHMENT_CACHE_DIR", "/mnt/spore-cache/analysis")))
-    ap.add_argument("--port", type=int, default=int(os.environ.get("PORT", "8088")),
+    ap.add_argument("--port", type=int, default=int(os.environ.get("LISTEN_PORT", "8088")),
                     help="Mycelium's port; a rotation is refused while it answers")
     ap.add_argument("--token", action="append", default=[], help="rotate only this token (repeatable)")
     mode = ap.add_mutually_exclusive_group()
