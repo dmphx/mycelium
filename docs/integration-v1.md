@@ -385,7 +385,10 @@ A retry with the same `Idempotency-Key`, or the same title and scope under a new
 key is bound to that request: the same key with a different body answers
 `409 idempotency_conflict`, and a retry replays the same receipt even after a denial. One request holds at most 16 keys;
 a further new key for it answers `429 quota_exceeded`, while the keys it holds keep replaying.
-A user already over the monthly quota is refused with `429` before any catalog lookup. If the handoff fails the request stays
+A user already over the monthly quota is refused with `429` before any catalog lookup. This route also has its own
+budget, which applies even when the monthly quota is 0 (unmetered): at most 100 requests admitted per owner in any 24 hours
+and at most 50 awaiting review at one time. Past either, a new request answers `429 quota_exceeded`; held keys keep
+replaying, and an admin is not budgeted. If the handoff fails the request stays
 stored and an administrator retries it from the review page.
 
 `processing.stage` then follows the native dispatch state: `queued` (ready), `dispatching`

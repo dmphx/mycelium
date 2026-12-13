@@ -15,7 +15,7 @@
         },
         {
           "path": "integration_api.py",
-          "sha256": "29d69e0ff9d5893133ca7caf4b3c668a0010a1b8d7b70d207c74235bb6ae957c"
+          "sha256": "2b526373e93c996d3bb7eba4a307e5872996b2c1d029982f3fd4bf8334c6289a"
         }
       ],
       "finding": "Native approval/webhook/admin retry routes and, only when INTEGRATION_REQUEST_WRITES is on, the signed request route enqueue processor calls; dispatch bookkeeping is not a shared destination fence.",
@@ -45,7 +45,7 @@
         },
         {
           "path": "request_intents.py",
-          "sha256": "d08171e0a9e445d10b0dca57146839749dea315b4729a9ce18d9d194d0fc4233"
+          "sha256": "05339949ea0fceecea717d586edb8fc7b33624fefb8531cea375a08b2f7d4534"
         }
       ],
       "finding": "Legacy retry reconstructs MediaRequest without original native owner/scope generation. Intent outbox is a separate lease, not all-writer coverage.",
@@ -420,7 +420,7 @@
     },
     {
       "path": "integration_api.py",
-      "sha256": "29d69e0ff9d5893133ca7caf4b3c668a0010a1b8d7b70d207c74235bb6ae957c"
+      "sha256": "2b526373e93c996d3bb7eba4a307e5872996b2c1d029982f3fd4bf8334c6289a"
     },
     {
       "path": "integration_auth.py",
@@ -624,7 +624,7 @@
     },
     {
       "path": "request_intents.py",
-      "sha256": "d08171e0a9e445d10b0dca57146839749dea315b4729a9ce18d9d194d0fc4233"
+      "sha256": "05339949ea0fceecea717d586edb8fc7b33624fefb8531cea375a08b2f7d4534"
     },
     {
       "path": "request_plan_refresh.py",
@@ -1933,7 +1933,7 @@
     {
       "path": "integration_api.py",
       "old_sha256": "9daae05c42ca542c0c82a82c19568e37f597bb4ba0e65fc625cf4dc81a53da34",
-      "new_sha256": "29d69e0ff9d5893133ca7caf4b3c668a0010a1b8d7b70d207c74235bb6ae957c"
+      "new_sha256": "2b526373e93c996d3bb7eba4a307e5872996b2c1d029982f3fd4bf8334c6289a"
     },
     {
       "path": "monitor.py",
@@ -1943,7 +1943,7 @@
     {
       "path": "request_intents.py",
       "old_sha256": "9347afe68aea8ae41a37e366c256ca22bd551fed7683ff342b232a8002dfc9e3",
-      "new_sha256": "d08171e0a9e445d10b0dca57146839749dea315b4729a9ce18d9d194d0fc4233"
+      "new_sha256": "05339949ea0fceecea717d586edb8fc7b33624fefb8531cea375a08b2f7d4534"
     }
   ],
   "review_scope": "Signed request route admits into the existing native dispatch boundary behind a default-off switch. Exact same sink membership, line movement only; one new caller of the unfenced native dispatch group; no runtime authority. The monitor keeps a selected-season scope through processing and a selected request never narrows a shared monitored row; same writes through the same calls.",

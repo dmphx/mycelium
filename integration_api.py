@@ -512,7 +512,7 @@ def _requests_write(vr, found) -> Response:
             receipt = request_intents.coalesce(user_id, vr.body, key, vr.body_sha256)
         if receipt is None:
             # A user already over quota is refused before the catalog lookups, not after.
-            request_intents.quota_preflight(user_id)
+            request_intents.quota_preflight(user_id, native=True)
             resolved = intent_metadata.resolve(vr.body)
             receipt = request_intents.admit_resolved(user_id, vr.body, key, resolved, native=True,
                                                      raw_sha256=vr.body_sha256)
