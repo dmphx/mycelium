@@ -83,3 +83,63 @@ def test_no_secret_at_all_is_logged_and_the_log_is_throttled(monkeypatch, caplog
 def test_the_environment_value_is_used_when_no_file_is_named(monkeypatch, caplog):
     monkeypatch.setenv("TRUSTED_PROXY_SECRET", "  " + SECRET + " ")
     assert auth._proxy_secret() == SECRET and not errors(caplog)
+
+
+def test_a_file_too_long_to_read_whole_is_refused_not_cut(tmp_path, monkeypatch, caplog):
+    path = tmp_path / "secret"
+    path.write_text("a" * 4096)
+    monkeypatch.setenv("TRUSTED_PROXY_SECRET_FILE", str(path))
+    assert auth._proxy_secret() == "a" * 4096 and not errors(caplog)
+    path.write_text("a" * 4097)
+    assert auth._proxy_secret() == "" and "longer than 4096" in errors(caplog)[0]
+
+
+def test_an_environment_value_that_is_not_text_is_refused_and_named(monkeypatch, caplog):
+    monkeypatch.setenv("TRUSTED_PROXY_SECRET", "\udcff" * 40)      # how a non-UTF-8 byte arrives from the environment
+    assert auth._proxy_secret() == ""
+    assert "not valid UTF-8" in errors(caplog)[0] and "\udcff" not in errors(caplog)[0]
+
+
+def _asked(path, sent=None):
+    import flask
+    headers = {} if sent is None else {"X-Mycelium-Proxy-Secret": sent}
+    with flask.Flask("probe").test_request_context(path, headers=headers):
+        return auth._proxy_identity_allowed()
+
+
+def test_with_no_usable_secret_nothing_is_allowed_whatever_is_sent(tmp_path, monkeypatch):
+    """The comparison alone would accept an empty header against an empty secret."""
+    for value in (None, "", "   ", "r" * 31):
+        monkeypatch.delenv("TRUSTED_PROXY_SECRET", raising=False)
+        if value is not None:
+            monkeypatch.setenv("TRUSTED_PROXY_SECRET", value)
+        for sent in (None, "", " ", "r" * 31, "g" * 40):
+            assert _asked("/ui/api/session", sent) is False, (value, sent)
+    monkeypatch.setenv("TRUSTED_PROXY_SECRET", SECRET)
+    assert _asked("/ui/api/session", SECRET) is True
+    assert _asked("/ui/api/session", SECRET[:-1]) is False and _asked("/ui/api/session") is False
+
+
+@pytest.mark.parametrize("path", ["/webhook", "/webhook/x", "/torbox-webhook", "/health", "/health/discord/v1/summary",
+                                  "/healthz", "/stream/t", "/spore-stream/t", "/spore-nfs/tree", "/assets/a.js", "/static/a.css"])
+def test_paths_that_unauthenticated_routers_forward_never_carry_identity(monkeypatch, path):
+    monkeypatch.setenv("TRUSTED_PROXY_SECRET", SECRET)
+    assert _asked(path, SECRET) is False
+    assert _asked("/ui/api/session", SECRET) is True          # the same request elsewhere is allowed
+
+
+def test_the_path_rule_is_a_whole_segment_match(monkeypatch):
+    """/webhookx is not /webhook: it is not a public path, so it stays behind the login like any other."""
+    monkeypatch.setenv("TRUSTED_PROXY_SECRET", SECRET)
+    for path in ("/webhookx", "/healthcheck", "/streams", "/ui/webhook"):
+        assert _asked(path, SECRET) is True, path
+
+
+def test_the_secret_is_compared_in_constant_time_on_bytes(monkeypatch):
+    import hmac
+    calls, real = [], hmac.compare_digest
+    monkeypatch.setattr(auth.hmac, "compare_digest", lambda a, b: calls.append((a, b)) or real(a, b))
+    monkeypatch.setenv("TRUSTED_PROXY_SECRET", SECRET)
+    assert _asked("/ui/api/session", SECRET) is True and _asked("/ui/api/session", "é" * 40) is False
+    assert calls == [(SECRET.encode(), SECRET.encode()), (("é" * 40).encode(), SECRET.encode())]
+
