@@ -727,6 +727,23 @@ def test_requests_awaiting_review_are_bounded_per_owner(writes, monkeypatch):
     assert post_request(env, bodies[2], "synthetic_budget_wait_10").status_code == 201
 
 
+@pytest.mark.parametrize("limit,auto_approve", [("MAX_NATIVE_REQUESTS_PER_DAY", 1), ("MAX_NATIVE_PENDING", 0)])
+def test_the_budget_holds_inside_admission_when_calls_pass_the_early_check_together(writes, monkeypatch,
+                                                                                    limit, auto_approve):
+    """Calls racing past the early check, as concurrent first calls do, are still bounded: the
+    budget is counted again inside the admission transaction, which admits one at a time."""
+    env = writes
+    with env.db._connect() as conn:
+        conn.execute("UPDATE users SET auto_approve=? WHERE id=?", (auto_approve, env.uid))
+    monkeypatch.setattr(env.ri, limit, 2)
+    monkeypatch.setattr(env.ri, "quota_preflight", lambda *args, **kwargs: None)
+    bodies = _distinct_requests()
+    made = [post_request(env, body, f"synthetic_budget_race_{n:02d}") for n, body in enumerate(bodies[:4])]
+    assert [r.status_code for r in made] == [201, 201, 429, 429] and err(made[3]) == "quota_exceeded"
+    assert len(rows(env, "user_requests")) == 2 and len(rows(env, "request_idempotency")) == 2
+    assert len(env.started) == (2 if auto_approve else 0)
+
+
 def _skip_the_database_answers(env, monkeypatch):
     """As when two first calls race: neither sees the other's row before admission's own transaction."""
     monkeypatch.setattr(env.ri, "replay_lookup", lambda *args, **kwargs: None)
