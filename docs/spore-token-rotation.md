@@ -59,6 +59,17 @@ atomically and synced. Every step accepts work that is already done, so
 `--resume` finishes an interrupted run from the saved plan and never mints a
 second set. `--rollback` applies the same plan in reverse.
 
+A library spread over more than one pool is rotated one pool at a time on its
+physical folders, from the same plan: `--apply` against the first pool, then
+`--resume DIR` with `--media-root` and `--spore-root` pointing at the next. The
+later passes find the database already rotated and only move files. A path
+that exists on two pools has a shadowed copy; both are rewritten this way. Run
+`--verify DIR` against every pool. It fails on any old token and on a `.strm`
+it cannot read; rows that have no `.strm` are counted, not judged, because many
+items never had one.
+
+The running-app check uses `LISTEN_PORT`, as the application does.
+
 The plan holds the new tokens. Keep the work folder private and delete it once
 the rotation is accepted.
 
