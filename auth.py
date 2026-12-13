@@ -138,8 +138,53 @@ def rate_limit_key() -> str:
     return peer
 
 
+# Paths any router may forward without signing the user in: webhooks, health
+# checks, players and static files. An identity header is never honoured there,
+# whatever else the request carries.
+_NO_PROXY_IDENTITY_PATHS = ("/webhook", "/torbox-webhook", "/health", "/healthz", "/stream",
+                            "/spore-stream", "/spore-nfs", "/assets", "/static")
+_PROXY_SECRET_MIN_LENGTH = 32
+
+
+def _proxy_secret() -> str:
+    """The value only the authenticating router knows. Read from a file when one is named."""
+    import os
+    path = os.environ.get("TRUSTED_PROXY_SECRET_FILE", "")
+    if path:
+        try:
+            with open(path, encoding="utf-8") as handle:
+                return handle.read(4096).strip()
+        except (OSError, UnicodeDecodeError):
+            return ""
+    return os.environ.get("TRUSTED_PROXY_SECRET", "").strip()
+
+
+def _proxy_identity_allowed() -> bool:
+    """Whether this request may carry a proxy identity at all.
+
+    The proxy's address proves only that the request came through the proxy,
+    not through the router that authenticated the user: a router without
+    forward-auth passes a client's own X-...-Username header along from the
+    same address. So the authenticating router adds a secret header, after
+    removing any copy the client sent, and the identity is honoured only with
+    it. With no secret configured, or a short one, it is never honoured.
+    """
+    import os
+    path = request.path
+    for prefix in _NO_PROXY_IDENTITY_PATHS:
+        if path == prefix or path.startswith(prefix + "/"):
+            return False
+    secret = _proxy_secret()
+    if len(secret) < _PROXY_SECRET_MIN_LENGTH:
+        return False
+    sent = request.headers.get(os.environ.get("TRUSTED_PROXY_SECRET_HEADER", "X-Mycelium-Proxy-Secret")) or ""
+    return hmac.compare_digest(sent.encode("utf-8", "surrogatepass"), secret.encode("utf-8"))
+
+
 def _proxy_user() -> str | None:
     if not settings.get("TRUSTED_PROXY_AUTH", False):
+        return None
+    if not _proxy_identity_allowed():
         return None
     import config as _cfg
     allowed = [h.strip().lower() for h in (_cfg.TRUSTED_PROXY_AUTH_HOSTS or "").split(",") if h.strip()]

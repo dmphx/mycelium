@@ -115,7 +115,21 @@ assert [x['id'] for x in c.get('/ui/api/user-requests',base_url='https://request
 assert [x['title'] for x in c.get('/ui/api/watchlist',base_url='https://requests.example').json['items']]==['Member title']
 for path in ['/ui/api/users','/ui/api/settings','/ui/api/requests/failed','/ui/api/stats','/ui/api/backups']:
     assert c.get(path,base_url='https://requests.example').status_code==403,path
-headers={'X-Authentik-Username':'owner','X-Authentik-Uid':'owner-subject'}
+unsigned={'X-Authentik-Username':'owner','X-Authentik-Uid':'owner-subject'}
+users_before=len(db.list_users())
+headers={**unsigned,'X-Mycelium-Proxy-Secret':'r'*40}
+# The proxy's address and the right Host are not enough: without the router's secret the identity is ignored.
+for bad in [unsigned,{**unsigned,'X-Mycelium-Proxy-Secret':'r'*39},{**unsigned,'X-Mycelium-Proxy-Secret':''}]:
+    assert m.app.test_client().get('/ui/api/session',headers=bad,base_url='https://admin.example').status_code==401
+forged={**unsigned,'X-Authentik-Uid':'forged-subject'}
+assert m.app.test_client().get('/ui/api/session',headers=forged,base_url='https://admin.example').status_code==401
+assert len(db.list_users())==users_before
+# With the secret, a path that unauthenticated routers also forward still signs nobody in.
+signed_forged={**forged,'X-Mycelium-Proxy-Secret':'r'*40}
+for path in ['/webhook','/webhook/x','/torbox-webhook','/health','/healthz','/stream/x','/spore-stream/x','/spore-nfs/tree','/assets/x','/static/x']:
+    m.app.test_client().get(path,headers=signed_forged,base_url='https://admin.example')
+    m.app.test_client().post(path,headers=signed_forged,base_url='https://admin.example')
+assert len(db.list_users())==users_before
 anonymous=m.app.test_client()
 assert anonymous.get('/ui/api/session',headers=headers,base_url='https://requests.example').status_code==401
 assert anonymous.get('/ui/api/session',headers=headers,base_url='https://admin.example',environ_overrides={'REMOTE_ADDR':'203.0.113.8'}).status_code==401
@@ -149,6 +163,7 @@ print('OK')
            "TRUSTED_PROXY_USER_HEADER": "X-Authentik-Username",
            "TRUSTED_PROXY_SUBJECT_HEADER": "X-Authentik-Uid",
            "TRUSTED_PROXY_IDENTITY_NAMESPACE": "https://identity.example",
+           "TRUSTED_PROXY_SECRET": "r" * 40,
            "JELLYFIN_URL": "http://jellyfin.example", "JELLYFIN_LOGIN_ENABLED": "true",
            "JELLYFIN_AUTH_SERVER_ID": "1" * 32, "SEERR_COMPAT_ENABLED": "true",
            "SEERR_API_KEY": "synthetic-api-key", "SEERR_COMPAT_USER_ID": "1"}
