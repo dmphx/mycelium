@@ -311,6 +311,28 @@ def test_the_periodic_check_monitors_other_seasons_from_the_future_date(monkeypa
     assert all("seasons" not in kwargs for kwargs in updates)
 
 
+def test_code_that_does_not_read_the_future_date_sees_a_plain_selected_row(monkeypatch):
+    """What a rollback to the earlier image does with such a row: the chosen seasons only.
+
+    The earlier monitor reads mode, seasons and added_at_date, and nothing else. The row a
+    future request shares with a selected one keeps mode selected, so that reader never
+    discovers seasons and never fetches a back-catalog nobody chose."""
+    stored = monitor.shared_request({"status": "active", "monitor_mode": "selected", "seasons": "2"},
+                                    "future", [1, 2, 3, 4], "2031-05-06")
+    assert stored == ("selected", [2], "2031-05-06", "2031-05-06")
+    earlier_columns = {"id": 7, "imdb_id": "tt0424242", "title": "Synthetic Show", "tmdb_id": 4242,
+                       "seasons": "2", "monitor_mode": stored[0], "added_at_date": "2029-01-01"}
+    monkeypatch.setattr(monitor.tmdb, "get_show_info",
+                        lambda _id: pytest.fail("a selected row must not look for other seasons"))
+    updates, synced = [], []
+    monkeypatch.setattr(monitor.db, "update_monitored_series", lambda *args, **kwargs: updates.append(kwargs))
+    monkeypatch.setattr(monitor, "_sync_wanted", lambda *args, **kwargs: synced.append((args[3], kwargs)))
+    monitor._check_one_series(earlier_columns)
+
+    assert synced == [([2], {"monitor_mode": "selected", "since": "2029-01-01"})]
+    assert all("seasons" not in kwargs for kwargs in updates)
+
+
 def test_wanted_search_promotes_aired_rows_before_reconciling(monkeypatch):
     monitor.db.reset_mock()
     monitor.db.promote_aired_episodes.return_value = 3

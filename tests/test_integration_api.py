@@ -1437,3 +1437,67 @@ print('SELECTED_SCOPE_KEPT_PASS')
     result = subprocess.run([sys.executable, '-c', script], cwd=__import__('pathlib').Path(__file__).resolve().parents[1],
                             env=env, capture_output=True, text=True, timeout=60)
     assert result.returncode == 0 and 'SELECTED_SCOPE_KEPT_PASS' in result.stdout, result.stderr[-3000:]
+
+
+def test_the_future_date_column_is_added_once_to_an_earlier_database(tmp_path):
+    """A database made by the earlier release gains the nullable column, keeps its rows, and a
+    second start changes nothing. The earlier writer's statement still works afterwards."""
+    import os
+    import sqlite3
+    import subprocess
+    path = tmp_path / 'earlier.db'
+    conn = sqlite3.connect(path)
+    conn.executescript('''
+CREATE TABLE monitored_series (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    imdb_id      TEXT    NOT NULL UNIQUE,
+    tmdb_id      INTEGER,
+    title        TEXT    NOT NULL,
+    seasons      TEXT,
+    status       TEXT    NOT NULL DEFAULT 'active',
+    last_checked TEXT,
+    created_at   TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%S', 'now'))
+, monitor_mode TEXT NOT NULL DEFAULT 'all', added_at_date TEXT);
+INSERT INTO monitored_series (imdb_id, tmdb_id, title, seasons, monitor_mode, added_at_date)
+VALUES ('tt0494949', 4949, 'Earlier Show', '1,2', 'selected', '2029-01-01');
+''')
+    conn.commit()
+    conn.close()
+    script = r'''
+import socket
+def no_network(*args, **kwargs):
+    raise AssertionError('unexpected network in isolated application test')
+socket.socket.connect = no_network
+socket.create_connection = no_network
+socket.getaddrinfo = no_network
+import sqlite3, os
+import db
+def state():
+    conn = sqlite3.connect(os.environ['DB_PATH'])
+    columns = [(r[1], r[2], r[3], r[4]) for r in conn.execute('PRAGMA table_info(monitored_series)')]
+    return columns, conn.execute('SELECT * FROM monitored_series ORDER BY id').fetchall()
+db.init()
+first = state()
+assert first[0][-1] == ('future_from', 'TEXT', 0, None), first[0]
+assert [c[0] for c in first[0]].count('future_from') == 1
+assert first[1] == [(1, 'tt0494949', 4949, 'Earlier Show', '1,2', 'active', None, first[1][0][7],
+                     'selected', '2029-01-01', None)], first[1]
+db.init()
+assert state() == first
+# The statement the earlier release writes with names no new column and still succeeds.
+conn = sqlite3.connect(os.environ['DB_PATH'])
+conn.execute("""INSERT INTO monitored_series (imdb_id, tmdb_id, title, seasons, monitor_mode, added_at_date)
+                VALUES ('tt0505050', 5050, 'Later Show', '1', 'all', NULL)
+                ON CONFLICT(imdb_id) DO UPDATE SET seasons=excluded.seasons""")
+conn.commit()
+assert conn.execute("SELECT future_from FROM monitored_series WHERE imdb_id='tt0505050'").fetchone() == (None,)
+print('FUTURE_FROM_MIGRATION_PASS')
+'''
+    env = {k: v for k, v in os.environ.items() if k in ('PATH', 'HOME', 'TMPDIR')}
+    env.update(DB_PATH=str(path), AUTH_ENABLED='true',
+               AUTH_SESSION_SECRET='synthetic-session-secret-' * 3, TORBOX_API_KEY='synthetic',
+               MEDIA_PATH=str(tmp_path / 'media'), SPORE_MEDIA_PATH=str(tmp_path / 'spore'),
+               LITE_MODE='true', INSECURE_ALLOW_ANON='false', PYTHONDONTWRITEBYTECODE='1')
+    result = subprocess.run([sys.executable, '-c', script], cwd=__import__('pathlib').Path(__file__).resolve().parents[1],
+                            env=env, capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0 and 'FUTURE_FROM_MIGRATION_PASS' in result.stdout, result.stderr[-3000:]
