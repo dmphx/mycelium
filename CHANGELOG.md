@@ -6,6 +6,14 @@ All notable changes to Mycelium are documented in this file.
 
 ### Fixed
 
+- Proxy sign-in no longer trusts identity headers on the proxy's address
+  alone. A router without forward-auth could pass a client's own username
+  header to Mycelium, which then signed that name in. The authenticating
+  router must now add `TRUSTED_PROXY_SECRET` in `X-Mycelium-Proxy-Secret`;
+  without it, or on webhook, health, stream, listing and static paths, the
+  headers are ignored. **Upgrading with `TRUSTED_PROXY_AUTH=true`: set the
+  secret on both sides first, or proxy sign-in stops and users fall back to
+  the login page**
 - An episode whose file was lost no longer stays "found" because a later
   episode exists: the monitor matched "S01E10" as a substring of S01E100-S01E109
   and never searched it again. The file match is now exact, so the next series

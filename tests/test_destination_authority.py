@@ -15,10 +15,10 @@ import request_execution_plans as plans
 import request_plan_refresh as refresh
 from test_request_execution_plans import env, digest
 
-FIXTURE=Path(__file__).parent/'fixtures/destination-fence-model-v31-signed-request-writes.json'
-FIXTURE_SHA='c676a181f225c2927c7d8be0d7303823fd317d4d58f083a0385810a839ee7bd5'
-INVENTORY=FIXTURE.with_name('destination-path-inventory-v31-signed-request-writes.json')
-INVENTORY_SHA='6df6d8a2437e43a365694357c4816decb33519cda314f1482b9c5a984fe94833'
+FIXTURE=Path(__file__).parent/'fixtures/destination-fence-model-v31-proxy-identity-secret.json'
+FIXTURE_SHA='f11282c7562d27e48cd6fd01edcd8824f79094b4dabfb1cf47cbb7280b6acb93'
+INVENTORY=FIXTURE.with_name('destination-path-inventory-v31-proxy-identity-secret.json')
+INVENTORY_SHA='4af095598407f01ef7dad667956f1d28474621ecf7e76f9f64e26982b187348d'
 MODEL=json.loads(FIXTURE.read_text())
 MEMBERS=[(kind,member) for kind in ('writer','reader') for member in MODEL[kind+'s']]
 
@@ -824,24 +824,15 @@ def test_v30_repins_only_the_public_path_spelling():
         assert current[key]==before[key]
 
 
-def test_signed_request_writes_inventory_keeps_prior_scope_and_exact_parent():
+def test_v31_repins_only_the_proxy_identity_secret():
     parent=INVENTORY.with_name('destination-path-inventory-v30-public-path-spelling.json')
     before=json.loads(parent.read_bytes());current=json.loads(INVENTORY.read_bytes())
     assert current['parent_inventory_sha256']==hashlib.sha256(parent.read_bytes()).hexdigest()
     assert current['added_audited_paths']==[]
-    assert {x['path'] for x in current['reviewed_source_changes']}=={'app.py','config.py','db.py','integration_api.py','monitor.py','request_intents.py'}
-    # Each recorded change runs from the parent's pin to this inventory's pin, which is the file on disk.
-    before_pins={x['path']:x['sha256'] for x in before['audited_python_files']}
-    current_pins={x['path']:x['sha256'] for x in current['audited_python_files']}
-    for item in current['reviewed_source_changes']:
-        assert item['old_sha256']==before_pins[item['path']]
-        assert item['new_sha256']==current_pins[item['path']]
-        assert item['new_sha256']==hashlib.sha256((Path(__file__).resolve().parents[1]/item['path']).read_bytes()).hexdigest()
-    strip=lambda calls:[(x['path'],x['function'],x['call']) for x in calls]
-    assert strip(current['static_sink_calls'])==strip(before['static_sink_calls'])
-    # The signed request route is a new caller of the same unfenced native dispatch group, not a new group.
-    group=lambda inv:next(x for x in inv['writer_groups'] if x['id']=='native_and_compat_dispatch')
-    assert [x['path'] for x in group(current)['source_files']]==[x['path'] for x in group(before)['source_files']]+['integration_api.py']
-    assert not group(current)['runtime_fenced']
+    assert {x['path'] for x in current['reviewed_source_changes']}=={'auth.py'}
+    changed=[a['path'] for a,b in zip(current['audited_python_files'],before['audited_python_files'],strict=True) if a!=b]
+    assert changed==['auth.py']
+    assert [a['path'] for a in current['audited_python_files']]==[b['path'] for b in before['audited_python_files']]
+    assert current['static_sink_calls']==before['static_sink_calls']
     for key in ['omitted_runtime_domains','required_before_live_authority','runtime_completeness','source_search_is_completeness_proof','model_qualification_only']:
         assert current[key]==before[key]
