@@ -27,6 +27,9 @@ class Library:
         self.db = root / "requests.db"
         self.work = root / "ops" / "rotation"
         (root / "ops").mkdir()
+        # What the operator's `docker inspect` printed for the stopped container.
+        self.app_state = root / "ops" / "app-state"
+        self.app_state.write_text("exited false 0\n")
         for folder in (self.media / "tv/Show/Season 01", self.media / "movies/Film (2020)",
                        self.spore / "tv/Show/Season 01", self.spore / "movies/Film (2020)",
                        self.spore / ".fsh", self.staging):
@@ -74,7 +77,11 @@ class Library:
 
     def args(self, *extra):
         return ["--db", str(self.db), "--media-root", str(self.media), "--spore-root", str(self.spore),
-                "--staging-root", str(self.staging), "--port", str(free_port()), *extra]
+                "--staging-root", str(self.staging), "--port", str(free_port()),
+                "--app-state", str(self.app_state), *extra]
+
+    def plan(self):
+        return dict(json.loads((self.work / "plan.json").read_text())["pairs"])
 
     def tokens(self):
         conn = sqlite3.connect(self.db)
@@ -209,8 +216,8 @@ def test_an_interrupted_apply_is_finished_by_resume(lib, monkeypatch, capsys):
         return real(path, data, keep_mtime)
 
     monkeypatch.setattr(tool, "_replace_file", failing)
-    with pytest.raises(OSError):
-        apply(lib)
+    assert apply(lib) == 1
+    assert "STOPPED: OSError" in capsys.readouterr().err
     monkeypatch.setattr(tool, "_replace_file", real)
     assert lib.tokens() == [A, B, C], "the database moves last"
     assert not list(lib.root.rglob("*" + tool.TMP_SUFFIX))
@@ -293,10 +300,9 @@ def _stop_at_sidecar_content(monkeypatch):
 
 def test_a_sidecar_renamed_but_not_rewritten_is_finished_by_resume(lib, monkeypatch):
     real = _stop_at_sidecar_content(monkeypatch)
-    with pytest.raises(OSError):
-        apply(lib)
+    assert apply(lib) == 1
     monkeypatch.setattr(tool, "_replace_file", real)
-    plan = dict(json.loads((lib.work / "plan.json").read_text())["pairs"])
+    plan = lib.plan()
     half = lib.spore / ".fsh" / f"{plan[A]}.fsh.identity.json"
     assert json.loads(half.read_text())["token"] == A, "named for the new token, still naming the old one"
     assert tool.main(lib.args("--verify", str(lib.work))) == 1
@@ -308,8 +314,7 @@ def test_a_sidecar_renamed_but_not_rewritten_is_finished_by_resume(lib, monkeypa
 def test_a_sidecar_renamed_but_not_rewritten_is_restored_by_rollback(lib, monkeypatch):
     before, tokens = lib.snapshot(), lib.tokens()
     real = _stop_at_sidecar_content(monkeypatch)
-    with pytest.raises(OSError):
-        apply(lib)
+    assert apply(lib) == 1
     monkeypatch.setattr(tool, "_replace_file", real)
     assert tool.main(lib.args("--rollback", str(lib.work))) == 0
     assert lib.snapshot() == before and lib.tokens() == tokens
@@ -319,7 +324,7 @@ def test_rollback_restores_a_sidecar_whose_content_is_ahead_of_its_name(lib):
     """The other half state: content already names the new token, the name is still the old one."""
     before = lib.snapshot()
     assert apply(lib) == 0
-    plan = dict(json.loads((lib.work / "plan.json").read_text())["pairs"])
+    plan = lib.plan()
     folder = lib.spore / ".fsh"
     os.rename(folder / f"{plan[A]}.fsh.identity.json", folder / f"{A}.fsh.identity.json")
     assert tool.main(lib.args("--verify", str(lib.work))) == 1
@@ -366,7 +371,8 @@ def test_a_second_pool_is_finished_from_the_same_plan(lib, tmp_path):
     assert apply(lib) == 0
     new = dict(zip((A, B, C), lib.tokens()))
     second = ["--db", str(lib.db), "--media-root", str(pool2_media), "--spore-root", str(pool2_spore),
-              "--staging-root", str(tmp_path / "pool2/none"), "--port", str(free_port())]
+              "--staging-root", str(tmp_path / "pool2/none"), "--port", str(free_port()),
+              "--app-state", str(lib.app_state)]
     assert tool.main(second + ["--verify", str(lib.work)]) == 1, "the other pool still holds old tokens"
     assert tool.main(second + ["--resume", str(lib.work)]) == 0
     assert shadow.read_text() == HOST + new[A] and only_here.read_text() == HOST + new[B]
@@ -375,3 +381,286 @@ def test_a_second_pool_is_finished_from_the_same_plan(lib, tmp_path):
     assert lib.tokens() == [new[A], new[B], new[C]], "the database is not rotated twice"
     assert tool.main(second + ["--verify", str(lib.work)]) == 0
     assert tool.main(lib.args("--verify", str(lib.work))) == 0
+
+
+# --- The database records the plan; resume, rollback and verify act only on that record ---
+
+def _pool2(tmp_path):
+    media, spore = tmp_path / "pool2/media", tmp_path / "pool2/plex-media"
+    (media / "tv/Show/Season 01").mkdir(parents=True)
+    (spore / ".fsh").mkdir(parents=True)
+    strm = media / "tv/Show/Season 01/Show S01E01.strm"
+    strm.write_text(HOST + A)
+    (spore / ".fsh" / f"{B}.fsh").write_bytes(b"pool2")
+    return media, spore, strm
+
+
+def _tree(root: Path):
+    return {str(p.relative_to(root)): p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()}
+
+
+def _other_plan(lib, folder: Path, pairs):
+    folder.mkdir(mode=0o700)
+    plan = folder / "plan.json"
+    plan.write_text(json.dumps({"version": 2, "id": "f" * 32, "created": "x", "pairs": pairs}))
+    os.chmod(plan, 0o600)
+    return folder
+
+
+def test_a_plan_the_database_never_recorded_is_refused_before_any_write(lib, tmp_path, capsys):
+    """Desk 36-02: a second pool must not be rewritten to tokens the database never had."""
+    media, spore, strm = _pool2(tmp_path)
+    assert apply(lib) == 0
+    stray = _other_plan(lib, lib.root / "ops" / "stray", [[A, "1" * 16], [B, "2" * 16], [C, "3" * 16]])
+    before, tokens = _tree(tmp_path / "pool2"), lib.tokens()
+    second = ["--db", str(lib.db), "--media-root", str(media), "--spore-root", str(spore),
+              "--staging-root", str(tmp_path / "pool2/none"), "--port", str(free_port()),
+              "--app-state", str(lib.app_state)]
+    capsys.readouterr()
+    for mode in ("--resume", "--rollback", "--verify"):
+        assert tool.main(second + [mode, str(stray)]) == 1, mode
+    assert _tree(tmp_path / "pool2") == before and lib.tokens() == tokens
+    assert strm.read_text() == HOST + A
+    assert "1" * 16 not in "".join(capsys.readouterr())
+
+
+def test_a_plan_minted_for_the_same_items_but_never_started_is_refused(lib):
+    """The database still holds every old token, so only its record tells the two plans apart."""
+    stray = _other_plan(lib, lib.root / "ops" / "stray", [[A, "1" * 16], [B, "2" * 16], [C, "3" * 16]])
+    before = lib.snapshot()
+    assert tool.main(lib.args("--resume", str(stray))) == 1
+    assert tool.main(lib.args("--rollback", str(stray))) == 1
+    assert lib.snapshot() == before and lib.tokens() == [A, B, C]
+
+
+@pytest.mark.parametrize("mode", ["--resume", "--rollback", "--verify"])
+def test_empty_or_missing_folders_are_never_reported_clean(lib, tmp_path, mode):
+    assert apply(lib) == 0
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    before, tokens = lib.snapshot(), lib.tokens()
+    for media, spore in ((empty, empty), (tmp_path / "missing", tmp_path / "missing")):
+        wrong = ["--db", str(lib.db), "--media-root", str(media), "--spore-root", str(spore),
+                 "--staging-root", str(empty), "--port", str(free_port()), "--app-state", str(lib.app_state)]
+        assert tool.main(wrong + [mode, str(lib.work)]) == 1
+    assert lib.snapshot() == before and lib.tokens() == tokens, "a refused rollback must not move the database"
+
+
+def test_apply_against_empty_folders_changes_nothing(lib, tmp_path):
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    args = ["--db", str(lib.db), "--media-root", str(empty), "--spore-root", str(empty), "--staging-root", str(empty),
+            "--port", str(free_port()), "--app-state", str(lib.app_state), "--apply", "--work-dir", str(lib.work)]
+    assert tool.main(args) == 1
+    assert lib.tokens() == [A, B, C] and not lib.work.exists()
+    conn = sqlite3.connect(lib.db)
+    assert not conn.execute("SELECT 1 FROM sqlite_master WHERE name=?", (tool.MARKER,)).fetchone()
+    conn.close()
+
+
+@pytest.mark.parametrize("mode", ["dry", "--apply", "--resume", "--rollback", "--verify"])
+def test_a_database_that_is_not_there_is_refused_and_never_created(lib, tmp_path, mode):
+    assert apply(lib) == 0
+    before = lib.snapshot()
+    missing = tmp_path / "typo" / "requests.db"
+    missing.parent.mkdir()
+    args = lib.args()
+    args[args.index("--db") + 1] = str(missing)
+    extra = {"dry": [], "--apply": ["--apply", "--work-dir", str(tmp_path / "ops/second")]}.get(
+        mode, [mode, str(lib.work)])
+    assert tool.main(args + extra) == 1
+    assert list(missing.parent.iterdir()) == [] and lib.snapshot() == before
+    assert not (tmp_path / "ops/second").exists()
+
+
+def test_another_database_is_refused_before_any_file_moves(lib, tmp_path):
+    """A wrong --db that exists: its items are not the plan's, so the files must stay as they are."""
+    assert apply(lib) == 0
+    other = tmp_path / "other.db"
+    conn = sqlite3.connect(other)
+    conn.execute("CREATE TABLE virtual_items (id INTEGER PRIMARY KEY, token TEXT NOT NULL UNIQUE, strm_path TEXT)")
+    conn.execute("INSERT INTO virtual_items VALUES (1, ?, NULL)", (ORPHAN,))
+    conn.commit()
+    conn.close()
+    before = lib.snapshot()
+    args = lib.args()
+    args[args.index("--db") + 1] = str(other)
+    for mode in ("--resume", "--rollback", "--verify"):
+        assert tool.main(args + [mode, str(lib.work)]) == 1, mode
+    assert lib.snapshot() == before
+
+
+def test_a_second_apply_is_refused_while_one_is_unfinished(lib, monkeypatch):
+    real = _stop_at_sidecar_content(monkeypatch)
+    assert apply(lib) == 1
+    monkeypatch.setattr(tool, "_replace_file", real)
+    assert tool.main(lib.args("--apply", "--work-dir", str(lib.root / "ops/second"))) == 1
+    assert not (lib.root / "ops/second").exists() and lib.tokens() == [A, B, C]
+    assert tool.main(lib.args("--rollback", str(lib.work))) == 0
+    assert tool.main(lib.args("--apply", "--work-dir", str(lib.root / "ops/second"))) == 0
+
+
+def test_a_rolled_back_plan_cannot_be_resumed_or_verified(lib):
+    assert apply(lib) == 0
+    assert tool.main(lib.args("--rollback", str(lib.work))) == 0
+    assert tool.main(lib.args("--rollback", str(lib.work))) == 0, "a second pass, as for another pool, is accepted"
+    assert tool.main(lib.args("--resume", str(lib.work))) == 1
+    assert tool.main(lib.args("--verify", str(lib.work))) == 1
+    assert lib.tokens() == [A, B, C]
+
+
+def test_the_record_holds_no_token(lib):
+    assert apply(lib) == 0
+    conn = sqlite3.connect(lib.db)
+    rows = conn.execute(f"SELECT * FROM {tool.MARKER}").fetchall()
+    conn.close()
+    assert len(rows) == 1 and rows[0][1:3] == (3, "rotated")
+    assert not any(token in str(rows) for token in [A, B, C, *lib.tokens()])
+
+
+# --- Sidecars are judged in the dry run; nothing a file holds can stop a run midway ---
+
+@pytest.mark.parametrize("content", ['{"version": 1}', "not json", '["a list"]', '{"token": "eeeeeeeeeeeeeeee"}'])
+def test_a_sidecar_that_does_not_name_its_token_cannot_stop_the_run(lib, capsys, content):
+    """Desk 36-03: the application already ignores such a sidecar; it keeps its bytes and follows its name."""
+    folder = lib.spore / ".fsh"
+    (folder / f"{C}.fsh.identity.json").write_text(content)
+    before = lib.snapshot()
+    assert tool.main(lib.args()) == 0
+    assert "fsh_sidecar_foreign: 1" in capsys.readouterr().out
+    assert apply(lib) == 0
+    new = lib.plan()
+    assert (folder / f"{new[C]}.fsh.identity.json").read_text() == content
+    assert json.loads((folder / f"{new[A]}.fsh.identity.json").read_text())["token"] == new[A]
+    assert tool.main(lib.args("--verify", str(lib.work))) == 0
+    assert tool.main(lib.args("--resume", str(lib.work))) == 0
+    assert tool.main(lib.args("--rollback", str(lib.work))) == 0
+    assert lib.snapshot() == before and lib.tokens() == [A, B, C]
+
+
+def test_a_sidecar_that_cannot_be_rewritten_exactly_is_refused_before_any_write(lib, capsys):
+    (lib.spore / ".fsh" / f"{C}.fsh.identity.json").write_text('{"token": "%s", "token": "%s"}' % (C, C))
+    before = lib.snapshot()
+    assert tool.main(lib.args()) == 0
+    out = capsys.readouterr().out
+    assert "--apply would refuse" in out and "fsh_sidecar_unrewritable: 1" in out
+    assert apply(lib) == 1
+    assert "would stop midway" in capsys.readouterr().err
+    assert lib.snapshot() == before and lib.tokens() == [A, B, C] and not lib.work.exists()
+
+
+def test_a_name_already_taken_is_refused_before_any_write(lib, monkeypatch, capsys):
+    feed = iter(["1" * 16, "2" * 16, "3" * 16, "4" * 32])
+    monkeypatch.setattr(tool.secrets, "token_hex", lambda n: next(feed))
+    (lib.spore / ".fsh" / ("1" * 16 + ".fsh")).write_bytes(b"in the way")
+    before = lib.snapshot()
+    assert apply(lib) == 1
+    err = capsys.readouterr().err
+    assert "fsh_target_exists=1" in err and "1" * 16 not in err
+    assert lib.snapshot() == before and lib.tokens() == [A, B, C] and not lib.work.exists()
+
+
+def test_a_sidecar_that_breaks_after_a_stopped_run_does_not_stop_resume_or_rollback(lib, monkeypatch):
+    before = lib.snapshot()
+    real = _stop_at_sidecar_content(monkeypatch)
+    assert apply(lib) == 1
+    monkeypatch.setattr(tool, "_replace_file", real)
+    half = lib.spore / ".fsh" / f"{lib.plan()[A]}.fsh.identity.json"
+    original = half.read_bytes()
+    half.write_text('{"version": 1}')
+    assert tool.main(lib.args("--resume", str(lib.work))) == 0
+    assert half.read_text() == '{"version": 1}'
+    assert tool.main(lib.args("--rollback", str(lib.work))) == 0
+    (lib.spore / ".fsh" / f"{A}.fsh.identity.json").write_bytes(original)
+    assert lib.snapshot() == before and lib.tokens() == [A, B, C]
+
+
+# --- No whole token in anything printed ---
+
+def test_a_failure_naming_a_token_file_prints_no_whole_token(lib, monkeypatch, capsys):
+    """Desk 36 NB-1: the sidecar is already named for the new token when its rewrite fails."""
+    real = tool._replace_file
+
+    def failing(path, data, keep_mtime):
+        if path.name.endswith(".fsh.identity.json"):
+            raise OSError(5, "Input/output error", str(path))
+        return real(path, data, keep_mtime)
+
+    monkeypatch.setattr(tool, "_replace_file", failing)
+    assert apply(lib) == 1
+    printed = "".join(capsys.readouterr())
+    assert "STOPPED: OSError" in printed and "Traceback" not in printed
+    for token in [A, B, C, *lib.plan().values()]:
+        assert token not in printed
+    assert lib.plan()[A][:4] + "…" in printed, "enough is left to find the file"
+
+
+def test_a_database_error_prints_no_whole_token(lib, monkeypatch, capsys):
+    def failing(*a, **k):
+        raise sqlite3.OperationalError(f"near {A}: disk I/O error")
+
+    monkeypatch.setattr(tool, "rotate_db", failing)
+    assert apply(lib) == 1
+    printed = "".join(capsys.readouterr())
+    assert "STOPPED: OperationalError" in printed and A not in printed
+    assert not any(token in printed for token in lib.plan().values())
+
+
+def test_an_old_token_that_is_not_hex_is_redacted_too(lib, monkeypatch, capsys):
+    odd = "Legacy_Token-0001"
+    conn = sqlite3.connect(lib.db)
+    conn.execute("UPDATE virtual_items SET token=? WHERE token=?", (odd, C))
+    conn.commit()
+    conn.close()
+    lib.strm[C].write_text(HOST + odd)
+
+    def failing(path, data, keep_mtime):
+        raise OSError(f"cannot write the link ending /{odd}")
+
+    monkeypatch.setattr(tool, "_replace_file", failing)
+    assert apply(lib) == 1
+    printed = "".join(capsys.readouterr())
+    assert "STOPPED: OSError" in printed and odd not in printed
+
+
+# --- The app must be shown to be down ---
+
+@pytest.mark.parametrize("state", [None, "running true 4242", "exited false 4242", "paused false 0", "", "exited\nfalse 0 extra"])
+def test_it_refuses_unless_the_container_is_shown_stopped(lib, capsys, state):
+    """Desk 36-01: with its own network the tool cannot see the app's port, so the probe proves nothing."""
+    before = lib.snapshot()
+    args = lib.args("--apply", "--work-dir", str(lib.work))
+    if state is None:
+        del args[args.index("--app-state"):args.index("--app-state") + 2]
+    else:
+        lib.app_state.write_text(state)
+    assert tool.main(args) == 1
+    assert "REFUSED" in capsys.readouterr().err
+    assert lib.snapshot() == before and lib.tokens() == [A, B, C] and not lib.work.exists()
+
+
+def test_a_stale_or_linked_container_state_is_refused(lib):
+    old = lib.app_state.stat().st_mtime - tool.APP_STATE_MAX_AGE - 60
+    os.utime(lib.app_state, (old, old))
+    assert apply(lib) == 1 and not lib.work.exists()
+    real = lib.root / "ops" / "real-state"
+    real.write_text("exited false 0")
+    lib.app_state.unlink()
+    lib.app_state.symlink_to(real)
+    assert apply(lib) == 1 and not lib.work.exists()
+
+
+@pytest.mark.parametrize("state", ["absent", "exited false 0", "created false 0\n", "dead false 0"])
+def test_a_stopped_or_absent_container_is_accepted(lib, state):
+    lib.app_state.write_text(state)
+    assert apply(lib) == 0
+
+
+@pytest.mark.parametrize("mode", ["--resume", "--rollback"])
+def test_resume_and_rollback_need_the_container_state_too(lib, mode):
+    assert apply(lib) == 0
+    tokens = lib.tokens()
+    lib.app_state.write_text("running true 4242")
+    assert tool.main(lib.args(mode, str(lib.work))) == 1
+    assert lib.tokens() == tokens
+    assert tool.main(lib.args("--verify", str(lib.work))) == 0, "reading needs no proof"
