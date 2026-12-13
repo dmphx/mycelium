@@ -34,9 +34,25 @@ Not moved, on purpose:
 The running process keeps token-keyed state in memory: the availability map
 behind the NFS tree, CDN links, per-token locks and open files. An item whose
 new token it has not seen is reported unavailable, which changes its NFS size
-and mtime and makes Plex rescan it. The tool refuses to change anything while
-the app answers on its port. Run it in a one-off container of the same image
+and mtime and makes Plex rescan it. Run the tool in a one-off container of the same image
 with the same mounts and no network.
+
+That container has its own network and process view, so it cannot see whether
+the application is running: its port probe would pass against a live app. The
+tool therefore does not rely on the probe. Every changing mode (`--apply`,
+`--resume`, `--rollback`) needs `--app-state FILE`, written on the host just
+before the run:
+
+```
+docker inspect --format '{{.State.Status}} {{.State.Running}} {{.State.Pid}}' mycelium > app-state \
+  || echo absent > app-state
+```
+
+It refuses unless the file is a regular file written in the last ten minutes
+that reads `exited false 0`, `created false 0`, `dead false 0` or `absent`.
+It still refuses while anything answers on `LISTEN_PORT`. Nothing may start
+the container while the tool runs: check that no health repair, updater or
+`restart` policy will bring it back, and read the state again afterwards.
 
 ## Running it
 
@@ -53,11 +69,40 @@ python3 rotate_spore_tokens.py --rollback /data/ops/token_rotation_<date>
 ```
 
 `--apply` mints the new tokens, saves the plan in the work folder (mode 0600,
-folder 0700), copies the database there, then rotates files first and the
-database last in one transaction, and verifies. Every file is replaced
-atomically and synced. Every step accepts work that is already done, so
-`--resume` finishes an interrupted run from the saved plan and never mints a
-second set. `--rollback` applies the same plan in reverse.
+folder 0700), copies the database there, records the plan in the database,
+then rotates files first and the database last in one transaction, and
+verifies. Every file is replaced atomically and synced. Every step accepts
+work that is already done, so `--resume` finishes an interrupted run from the
+saved plan and never mints a second set. `--rollback` applies the same plan in
+reverse.
+
+### What is checked before the first write
+
+- `--db` must be an existing database file. The tool never creates one.
+- `--media-root` and `--spore-root` must exist, and between them hold at least
+  one file that carries a token from the plan. A run that would do nothing is
+  refused, never reported clean. `--verify` fails on such folders too.
+- The plan must be the one the database recorded. The table
+  `spore_token_rotations` holds a random plan id, an item count and a state
+  (`started`, `rotated`, `rolled_back`), never a token. `--resume` acts on a
+  plan recorded as `started` (database still on the old tokens) or `rotated`
+  (database on the new ones: the pass for another pool). `--rollback` also
+  accepts `rolled_back`, for the other pool's pass. Anything else is refused:
+  a plan the database never recorded, a plan whose tokens the database does
+  not hold, a second `--apply` while one is unfinished.
+- Sidecars and names are judged in the dry run. A `.json` sidecar that does
+  not name its own token (`*_sidecar_foreign`) was already ignored by the
+  application; it keeps its bytes and follows its name. A sidecar that cannot
+  be rewritten exactly, or a new name that is already taken
+  (`*_sidecar_unrewritable`, `*_target_exists`), makes `--apply` refuse before
+  anything is written; the dry run lists them under "--apply would refuse".
+  During `--resume` and `--rollback` they are left in place and reported by
+  the verification, so a stopped run can always be finished or undone.
+
+If a run stops on an error it prints one `STOPPED:` line and exits 1. Tokens
+in the message are cut to four characters. Fix the cause, then `--resume` or
+`--rollback` the same folder. If `--apply` stopped before it recorded the plan,
+nothing was changed: remove the folder and run `--apply` again.
 
 A library spread over more than one pool is rotated one pool at a time on its
 physical folders, from the same plan: `--apply` against the first pool, then
@@ -66,7 +111,8 @@ later passes find the database already rotated and only move files. A path
 that exists on two pools has a shadowed copy; both are rewritten this way. Run
 `--verify DIR` against every pool. It fails on any old token and on a `.strm`
 it cannot read; rows that have no `.strm` are counted, not judged, because many
-items never had one.
+items never had one. A `--token` rotation is run only against the pool that
+holds that item's files; the other pool has nothing to move and is refused.
 
 The running-app check uses `LISTEN_PORT`, as the application does.
 
