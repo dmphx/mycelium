@@ -541,6 +541,10 @@ def _migrate() -> None:
         if "added_at_date" not in cols:
             conn.execute("ALTER TABLE monitored_series ADD COLUMN added_at_date TEXT")
             log.info("Migration: added monitored_series.added_at_date")
+        if "future_from" not in cols:
+            # A selected row that also monitors every other season from this date. NULL: it does not.
+            conn.execute("ALTER TABLE monitored_series ADD COLUMN future_from TEXT")
+            log.info("Migration: added monitored_series.future_from")
 
         vi_cols = {r["name"] for r in conn.execute("PRAGMA table_info(virtual_items)")}
         for col, typedef in [
@@ -844,7 +848,7 @@ def upsert_monitored_series(imdb_id: str, tmdb_id: int | None, title: str,
 
     One row serves every requester of a show. A caller that must not lose what another request
     stored passes merge(existing_row, monitor_mode, seasons, added_at_date), which returns the
-    mode, seasons and date to write. The read, the decision and the write then share one
+    mode, seasons, start date and future_from to write. The read, the decision and the write then share one
     write transaction, so two requests arriving together each see the other's result, and the
     stored row is returned."""
     if merge is None:
@@ -854,8 +858,11 @@ def upsert_monitored_series(imdb_id: str, tmdb_id: int | None, title: str,
     conn.execute("BEGIN IMMEDIATE")
     try:
         row = conn.execute("SELECT * FROM monitored_series WHERE imdb_id=?", (imdb_id,)).fetchone()
-        monitor_mode, seasons, added_at_date = merge(dict(row) if row else None, monitor_mode, seasons, added_at_date)
+        monitor_mode, seasons, added_at_date, future_from = merge(
+            dict(row) if row else None, monitor_mode, seasons, added_at_date)
         _write_monitored_series(conn, imdb_id, tmdb_id, title, seasons, monitor_mode, added_at_date, commit=False)
+        # Only a merged write decides this column; a plain write leaves it as it was.
+        conn.execute("UPDATE monitored_series SET future_from=? WHERE imdb_id=?", (future_from, imdb_id))
         stored = dict(conn.execute("SELECT * FROM monitored_series WHERE imdb_id=?", (imdb_id,)).fetchone())
         conn.execute("COMMIT")
         return stored

@@ -186,10 +186,10 @@ def _add_series_with_row(monkeypatch, row):
     written = []
 
     def upsert(imdb_id, tmdb_id, title, seasons, monitor_mode="all", added_at_date=None, merge=None):
-        mode, merged, _date = merge(row, monitor_mode, seasons, added_at_date)
+        mode, merged, _date, future_from = merge(row, monitor_mode, seasons, added_at_date)
         written.append((mode, merged))
         return {"status": "active", "monitor_mode": mode, "seasons": ",".join(map(str, merged)),
-                "added_at_date": (row or {}).get("added_at_date")}
+                "added_at_date": (row or {}).get("added_at_date"), "future_from": future_from}
     monkeypatch.setattr(monitor.db, "upsert_monitored_series", upsert)
     monkeypatch.setattr(monitor.tmdb, "find_by_imdb", lambda *_args, **_kwargs: 4242)
     synced = []
@@ -227,7 +227,9 @@ def test_processing_a_release_on_an_unscoped_row_adds_and_never_drops_seasons(mo
     (None, "selected", [2], ("selected", [2])),
     ({"status": "active", "monitor_mode": "selected", "seasons": "1"}, "selected", [3, 2], ("selected", [1, 2, 3])),
     ({"status": "active", "monitor_mode": "all", "seasons": "1,2,3"}, "selected", [2], ("all", [1, 2, 3])),
-    ({"status": "active", "monitor_mode": "future", "seasons": "1,2"}, "selected", [1], ("future", [1, 2])),
+    # A future row lists every season; a selected request keeps only its own in full, and
+    # shared_future_from keeps the future coverage.
+    ({"status": "active", "monitor_mode": "future", "seasons": "1,2"}, "selected", [1], ("selected", [1])),
     ({"status": "ended", "monitor_mode": "all", "seasons": "1,2,3"}, "selected", [2], ("selected", [2])),
     ({"status": "active", "monitor_mode": "selected", "seasons": "2"}, "all", [1, 2, 3], ("all", [1, 2, 3])),
     ({"status": "active", "monitor_mode": "future", "seasons": "1,2"}, "all", [1, 2, 3], ("all", [1, 2, 3])),
@@ -251,6 +253,62 @@ def test_a_request_adds_to_shared_monitoring_and_never_narrows_it(existing, mode
 ])
 def test_a_future_request_never_moves_a_shared_start_date_later(existing, mode, starts_on, expected):
     assert monitor.shared_start(existing, mode, starts_on) == expected
+
+
+@pytest.mark.parametrize("existing,mode,starts_on,expected", [
+    (None, "future", "2031-05-06", None),
+    ({"status": "ended", "monitor_mode": "selected", "future_from": "2031-01-02"}, "selected", None, None),
+    # A future request on a selected row is kept beside the chosen seasons; the earliest date wins.
+    ({"status": "active", "monitor_mode": "selected"}, "future", "2031-05-06", "2031-05-06"),
+    ({"status": "active", "monitor_mode": "selected"}, "future", None, "2030-02-03"),
+    ({"status": "active", "monitor_mode": "selected", "future_from": "2031-01-02"}, "future", "2031-05-06", "2031-01-02"),
+    ({"status": "active", "monitor_mode": "selected", "future_from": "2031-09-09"}, "future", "2031-05-06", "2031-05-06"),
+    ({"status": "active", "monitor_mode": "selected", "future_from": "2031-01-02"}, "selected", None, "2031-01-02"),
+    ({"status": "active", "monitor_mode": "selected"}, "selected", None, None),
+    # A selected request on a future row keeps the row's own start.
+    ({"status": "active", "monitor_mode": "future", "added_at_date": "2031-03-04"}, "selected", None, "2031-03-04"),
+    ({"status": "active", "monitor_mode": "future", "added_at_date": None}, "selected", None, "2030-02-03"),
+    # All covers everything, and a future row carries its own date.
+    ({"status": "active", "monitor_mode": "selected", "future_from": "2031-01-02"}, "all", None, None),
+    ({"status": "active", "monitor_mode": "all"}, "future", "2031-05-06", None),
+    ({"status": "active", "monitor_mode": "future", "added_at_date": "2031-03-04"}, "future", "2031-05-06", None),
+])
+def test_a_selected_row_keeps_a_future_request_beside_it(monkeypatch, existing, mode, starts_on, expected):
+    monkeypatch.setattr(monitor, "_TODAY", lambda: "2030-02-03")
+    assert monitor.shared_future_from(existing, mode, starts_on) == expected
+    assert monitor.shared_request(existing, mode, [1], starts_on)[3] == expected
+
+
+def test_processing_leaves_a_selected_row_with_future_coverage_as_it_is(monkeypatch):
+    row = {"status": "active", "monitor_mode": "selected", "seasons": "1,4", "added_at_date": "2029-01-01",
+           "future_from": "2031-05-06"}
+    assert monitor.shared_processed(row, "all", [2], None) == ("selected", [1, 4], None, "2031-05-06")
+    monkeypatch.setattr(monitor.tmdb, "get_show_info", lambda _id: {"number_of_seasons": 5})
+    written, synced = _add_series_with_row(monkeypatch, row)
+
+    assert written == [("selected", [1, 4])]
+    # Chosen seasons in full, with the row's own terms; every other season only from the date.
+    assert synced == [
+        (("tt0424242", 4242, "Synthetic Show", [1, 4]), {"monitor_mode": "selected", "since": "2029-01-01"}),
+        (("tt0424242", 4242, "Synthetic Show", [2, 3, 5]), {"monitor_mode": "future", "since": "2031-05-06"}),
+    ]
+
+
+@pytest.mark.parametrize("show", [None, {"number_of_seasons": 2}])
+def test_the_periodic_check_monitors_other_seasons_from_the_future_date(monkeypatch, show):
+    series = {"id": 7, "imdb_id": "tt0424242", "title": "Synthetic Show", "tmdb_id": 4242, "seasons": "1,2",
+              "monitor_mode": "selected", "added_at_date": "2029-01-01", "future_from": "2031-05-06"}
+    monkeypatch.setattr(monitor.tmdb, "get_show_info", lambda _id: show and {"number_of_seasons": 4})
+    updates, synced = [], []
+    monkeypatch.setattr(monitor.db, "update_monitored_series", lambda *args, **kwargs: updates.append(kwargs))
+    monkeypatch.setattr(monitor, "_sync_wanted", lambda *args, **kwargs: synced.append((args[3], kwargs)))
+    monitor._check_one_series(series)
+
+    chosen = ([1, 2], {"monitor_mode": "selected", "since": "2029-01-01"})
+    later = ([3, 4], {"monitor_mode": "future", "since": "2031-05-06"})
+    assert synced == ([chosen, later] if show else [chosen])
+    # The stored seasons stay the chosen ones.
+    assert all("seasons" not in kwargs for kwargs in updates)
 
 
 def test_wanted_search_promotes_aired_rows_before_reconciling(monkeypatch):
