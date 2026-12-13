@@ -112,8 +112,31 @@ def test_the_request_line_rule_holds_with_login_switched_off(client, monkeypatch
     assert client.get("/spore-nfs/tree", environ_overrides={"RAW_URI": "/spore-nfs/tree"}).status_code == 200
 
 
-def test_a_server_that_gives_no_request_line_is_not_refused(client):
-    assert client.get("/spore-nfs/tree").status_code == 200
+class _NoRequestLine:
+    """A server that records no request line at all: strip what werkzeug's client adds."""
+
+    def __init__(self, wsgi_app, keep=()):
+        self.wsgi_app, self.keep = wsgi_app, keep
+
+    def __call__(self, environ, start_response):
+        for key in ("RAW_URI", "REQUEST_URI"):
+            if key not in self.keep:
+                environ.pop(key, None)
+        return self.wsgi_app(environ, start_response)
+
+
+@pytest.mark.parametrize("path", ["/spore-nfs/tree", "/stream/0123456789abcdef", "/webhook", "/ui/x"])
+def test_a_server_that_records_no_request_line_is_refused(client, path):
+    client.application.wsgi_app = _NoRequestLine(client.application.wsgi_app)
+    response = client.get(path)
+    assert response.status_code == 404 and b"served" not in response.data
+
+
+def test_request_uri_stands_in_when_raw_uri_is_absent(client):
+    client.application.wsgi_app = _NoRequestLine(client.application.wsgi_app, keep=("REQUEST_URI",))
+    assert client.get("/spore-nfs/tree", environ_overrides={"REQUEST_URI": "/spore-nfs/tree"}).status_code == 200
+    assert client.get("/spore-nfs/tree", environ_overrides={"REQUEST_URI": "http:spore-nfs/tree"}).status_code == 404
+    assert client.get("/spore-nfs/tree", environ_overrides={"REQUEST_URI": b"/spore-nfs/tree"}).status_code == 404
 
 
 @pytest.mark.parametrize("header", ["X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Forwarded-Port",

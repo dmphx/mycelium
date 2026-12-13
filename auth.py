@@ -409,9 +409,14 @@ def _origin_form_only():
     ones that keep /spore-nfs off the internet, do not apply; gunicorn and Flask then
     route all of them as /path. A doubled leading slash is collapsed the same way.
     No client of this application sends anything but the plain form.
+
+    gunicorn and werkzeug both record the request line. A server that records
+    neither cannot be checked, so it is refused rather than trusted.
     """
     raw = request.environ.get("RAW_URI")
-    if isinstance(raw, str) and not _ORIGIN_FORM_RE.match(raw):
+    if not isinstance(raw, str):
+        raw = request.environ.get("REQUEST_URI")
+    if not isinstance(raw, str) or not _ORIGIN_FORM_RE.match(raw):
         return "Not found", 404
     return None
 
@@ -426,8 +431,11 @@ def _spore_listing_is_internal():
     The listing names every stream token and has no login, because its only readers
     are the spore-nfs process in this container and host maintenance jobs, which all
     connect straight to the application. Nothing legitimate reaches it through a
-    reverse proxy, and a proxy always marks what it forwards; a client cannot remove
-    that mark. So this holds whatever path rule the proxy did or did not apply.
+    reverse proxy. Traefik, the only proxy that publishes this application, marks
+    everything it forwards, and a client cannot remove that mark (checked against
+    Traefik 3.7.11, including headers named in Connection). So this holds whatever
+    path rule Traefik did or did not apply. A proxy that adds no such header is not
+    covered by this rule and must not be given a route to /spore-nfs/.
     """
     path = request.path
     if path != "/spore-nfs" and not path.startswith("/spore-nfs/"):

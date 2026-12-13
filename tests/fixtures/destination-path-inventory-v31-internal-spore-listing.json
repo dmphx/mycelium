@@ -336,7 +336,7 @@
     },
     {
       "path": "auth.py",
-      "sha256": "287c6915f61ba351b12875e558902bbf2cde9e53148a475202cc64badea68787"
+      "sha256": "49c6381bdb1625c653654397cb8a31af079f2e5ef956198b9d4359b255800fbf"
     },
     {
       "path": "auto_approve.py",
@@ -1914,7 +1914,7 @@
     {
       "path": "auth.py",
       "old_sha256": "15966e457b110d868ccc6bf2d66487cb8da8df97b1fa130246d42f40c851c9e6",
-      "new_sha256": "287c6915f61ba351b12875e558902bbf2cde9e53148a475202cc64badea68787"
+      "new_sha256": "49c6381bdb1625c653654397cb8a31af079f2e5ef956198b9d4359b255800fbf"
     }
   ],
   "review_scope": "Season-only width proposal from PR23, rebased onto merged playback progress. Exact same sink membership, line movement only; no runtime authority.",

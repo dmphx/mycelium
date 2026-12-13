@@ -149,7 +149,12 @@ without login.
 login. Their only readers connect straight to the application: the spore-nfs
 process in the container, and host maintenance jobs. `auth.py` answers 404 for
 `/spore-nfs/` whenever the request carries a proxy header (`X-Forwarded-*`,
-`X-Real-Ip`, `Forwarded`, `Via`). A reverse proxy always adds these and a
-client cannot remove them, so the listing stays closed whatever path rule the
-proxy applied, and whatever Host the request named. `/stream/` and
-`/spore-stream/` still arrive through the proxy by design.
+`X-Real-Ip`, `Forwarded`, `Via`). Traefik, the only proxy that publishes the
+application, always adds these and a client cannot remove them, so the listing
+stays closed whatever path rule Traefik applied, and whatever Host the request
+named. `/stream/` and `/spore-stream/` still arrive through the proxy by
+design. A proxy that adds none of these headers is not covered: never give
+one a route to `/spore-nfs/`.
+
+A server that records no request line (neither `RAW_URI` nor `REQUEST_URI`)
+cannot be checked and is refused on every route.
