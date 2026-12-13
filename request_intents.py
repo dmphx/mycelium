@@ -402,17 +402,31 @@ def admit(user_id: int, payload, idempotency_key: str, metadata: dict | None = N
     raise AssertionError("unreachable")
 
 
+def _refuse_key_over_cap(conn, user_id, request_id) -> None:
+    """Each bound key is a stored row that creates nothing, so the number one request can
+    collect is capped on every path that binds one; earlier keys keep replaying."""
+    held = conn.execute(
+        "SELECT COUNT(*) AS n FROM request_idempotency WHERE user_id=? AND request_id=?",
+        (user_id, request_id)).fetchone()["n"]
+    if held >= MAX_KEYS_PER_REQUEST:
+        raise IntentError("quota_exceeded", 429, "too many keys for this request")
+
+
 def _admit_locked(conn, user_id, key, sem, raw, media, scope, scope_json, scope_hash, metadata,
                   resolved=None, norm=None, native=False):
     user = _user(conn, user_id)
     replay = _replay(conn, user_id, key, sem)
     if replay is not None:
+        # Another call with this key committed first. The stored outcome names what that call
+        # did; this one created nothing, and the mark lets a caller tell the two apart.
+        replay["replayed"] = True
         return replay
     existing = conn.execute(
         """SELECT request_id FROM request_intents
            WHERE user_id=? AND media_type=? AND tmdb_id=? AND scope_hash=? AND active=1""",
         (user_id, media["type"], media["tmdb_id"], scope_hash)).fetchone()
     if existing is not None:
+        _refuse_key_over_cap(conn, user_id, existing["request_id"])
         conn.execute(
             """INSERT INTO request_idempotency (user_id, idem_key, semantic_hash, raw_hash,
                                                 request_id, outcome)
@@ -536,13 +550,7 @@ def coalesce(user_id: int, payload, idempotency_key: str, raw_sha256: str | None
                     (user_id, norm["media"]["type"], norm["media"]["tmdb_id"], scope_hash)).fetchone()
                 if row is None:
                     return None
-                # Each bound key is a stored row that creates nothing, so the number one
-                # request can collect is capped; earlier keys keep replaying.
-                held = conn.execute(
-                    "SELECT COUNT(*) AS n FROM request_idempotency WHERE user_id=? AND request_id=?",
-                    (user_id, row["request_id"])).fetchone()["n"]
-                if held >= MAX_KEYS_PER_REQUEST:
-                    raise IntentError("quota_exceeded", 429, "too many keys for this request")
+                _refuse_key_over_cap(conn, user_id, row["request_id"])
                 conn.execute(
                     """INSERT INTO request_idempotency (user_id, idem_key, semantic_hash, raw_hash,
                                                         request_id, outcome)

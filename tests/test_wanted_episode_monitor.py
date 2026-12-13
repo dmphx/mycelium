@@ -176,42 +176,51 @@ def test_add_series_canonicalizes_placeholder_title_before_wanted_sync(monkeypat
     monitor.add_series("tt6568694", "tt6568694", [1])
 
     monitor.db.upsert_monitored_series.assert_called_once_with(
-        "tt6568694", 71795, "Criminal Minds (2017)", [1]
+        "tt6568694", 71795, "Criminal Minds (2017)", [1], merge=monitor.shared_processed
     )
     assert sync_calls == [("tt6568694", 71795, "Criminal Minds (2017)", [1])]
 
 
 def _add_series_with_row(monkeypatch, row):
-    monitor.db.upsert_monitored_series.reset_mock()
-    monkeypatch.setattr(monitor.db, "get_monitored_series_by_imdb", lambda _imdb_id: row)
+    """add_series against a store that holds `row` and applies the merge the way db does."""
+    written = []
+
+    def upsert(imdb_id, tmdb_id, title, seasons, monitor_mode="all", added_at_date=None, merge=None):
+        mode, merged, _date = merge(row, monitor_mode, seasons, added_at_date)
+        written.append((mode, merged))
+        return {"status": "active", "monitor_mode": mode, "seasons": ",".join(map(str, merged)),
+                "added_at_date": (row or {}).get("added_at_date")}
+    monkeypatch.setattr(monitor.db, "upsert_monitored_series", upsert)
     monkeypatch.setattr(monitor.tmdb, "find_by_imdb", lambda *_args, **_kwargs: 4242)
     synced = []
     monkeypatch.setattr(monitor, "_sync_wanted", lambda *args, **kwargs: synced.append((args, kwargs)))
     monitor.add_series("tt0424242", "Synthetic Show", [2])
-    return monitor.db.upsert_monitored_series.call_args, synced
+    return written, synced
 
 
-@pytest.mark.parametrize("mode,stored,since", [("selected", "2,4", None), ("future", "1,2,3", "2026-10-21")])
+@pytest.mark.parametrize("mode,stored,since", [("selected", "2,4", None), ("future", "1,2,3", "2026-10-21"),
+                                               ("selected", "4", None)])
 def test_processing_a_release_keeps_a_chosen_monitoring_scope(monkeypatch, mode, stored, since):
     row = {"status": "active", "monitor_mode": mode, "seasons": stored, "added_at_date": since}
-    upsert, synced = _add_series_with_row(monkeypatch, row)
-    seasons = [int(s) for s in stored.split(",")]
+    written, synced = _add_series_with_row(monkeypatch, row)
+    seasons = sorted({int(s) for s in stored.split(",")} | {2})
 
-    assert upsert.args == ("tt0424242", 4242, "Synthetic Show", seasons)
-    assert upsert.kwargs == {"monitor_mode": mode}
+    assert written == [(mode, seasons)]
     assert synced == [(("tt0424242", 4242, "Synthetic Show", seasons), {"monitor_mode": mode, "since": since})]
 
 
-@pytest.mark.parametrize("row", [
-    None,
-    {"status": "active", "monitor_mode": "all", "seasons": "1,2,3"},
-    {"status": "ended", "monitor_mode": "selected", "seasons": "4"},
+@pytest.mark.parametrize("row,seasons", [
+    (None, [2]),
+    ({"status": "ended", "monitor_mode": "selected", "seasons": "4"}, [2]),
+    # A shared all row keeps every season it has: processing season 2 for one request drops none.
+    ({"status": "active", "monitor_mode": "all", "seasons": "1,2,3,4,5"}, [1, 2, 3, 4, 5]),
+    ({"status": "active", "monitor_mode": "all", "seasons": "1"}, [1, 2]),
 ])
-def test_processing_a_release_without_a_chosen_scope_monitors_what_it_processed(monkeypatch, row):
-    upsert, synced = _add_series_with_row(monkeypatch, row)
+def test_processing_a_release_on_an_unscoped_row_adds_and_never_drops_seasons(monkeypatch, row, seasons):
+    written, synced = _add_series_with_row(monkeypatch, row)
 
-    assert (upsert.args, upsert.kwargs) == (("tt0424242", 4242, "Synthetic Show", [2]), {})
-    assert synced == [(("tt0424242", 4242, "Synthetic Show", [2]), {})]
+    assert written == [("all", seasons)]
+    assert synced == [(("tt0424242", 4242, "Synthetic Show", seasons), {})]
 
 
 @pytest.mark.parametrize("existing,mode,seasons,expected", [
@@ -221,10 +230,27 @@ def test_processing_a_release_without_a_chosen_scope_monitors_what_it_processed(
     ({"status": "active", "monitor_mode": "future", "seasons": "1,2"}, "selected", [1], ("future", [1, 2])),
     ({"status": "ended", "monitor_mode": "all", "seasons": "1,2,3"}, "selected", [2], ("selected", [2])),
     ({"status": "active", "monitor_mode": "selected", "seasons": "2"}, "all", [1, 2, 3], ("all", [1, 2, 3])),
-    ({"status": "active", "monitor_mode": "all", "seasons": "1,2"}, "future", [1, 2], ("future", [1, 2])),
+    ({"status": "active", "monitor_mode": "future", "seasons": "1,2"}, "all", [1, 2, 3], ("all", [1, 2, 3])),
+    # A future request leaves an all or selected row exactly as it is.
+    ({"status": "active", "monitor_mode": "all", "seasons": "1,2"}, "future", [1, 2, 3], ("all", [1, 2])),
+    ({"status": "active", "monitor_mode": "selected", "seasons": "2"}, "future", [1, 2, 3], ("selected", [2])),
+    ({"status": "active", "monitor_mode": "future", "seasons": "1,2"}, "future", [1, 2, 3], ("future", [1, 2, 3])),
+    ({"status": "ended", "monitor_mode": "all", "seasons": "1,2"}, "future", [1, 2, 3], ("future", [1, 2, 3])),
+    (None, "future", [1, 2], ("future", [1, 2])),
 ])
-def test_a_selected_request_adds_to_shared_monitoring_and_never_narrows_it(existing, mode, seasons, expected):
+def test_a_request_adds_to_shared_monitoring_and_never_narrows_it(existing, mode, seasons, expected):
     assert monitor.shared_policy(existing, mode, seasons) == expected
+
+
+@pytest.mark.parametrize("existing,mode,starts_on,expected", [
+    (None, "future", "2031-05-06", "2031-05-06"),
+    ({"status": "active", "monitor_mode": "future", "added_at_date": "2031-01-02"}, "future", "2031-05-06", "2031-01-02"),
+    ({"status": "active", "monitor_mode": "future", "added_at_date": "2031-09-09"}, "future", "2031-05-06", "2031-05-06"),
+    ({"status": "ended", "monitor_mode": "future", "added_at_date": "2031-01-02"}, "future", "2031-05-06", "2031-05-06"),
+    ({"status": "active", "monitor_mode": "future", "added_at_date": "2031-01-02"}, "selected", None, None),
+])
+def test_a_future_request_never_moves_a_shared_start_date_later(existing, mode, starts_on, expected):
+    assert monitor.shared_start(existing, mode, starts_on) == expected
 
 
 def test_wanted_search_promotes_aired_rows_before_reconciling(monkeypatch):

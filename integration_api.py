@@ -516,7 +516,9 @@ def _requests_write(vr, found) -> Response:
             resolved = intent_metadata.resolve(vr.body)
             receipt = request_intents.admit_resolved(user_id, vr.body, key, resolved, native=True,
                                                      raw_sha256=vr.body_sha256)
-            fresh = receipt["outcome"] == "created"
+            # A same-key call that lost the race reads the winner's stored 'created'; it made
+            # nothing, so it answers 200 and starts nothing.
+            fresh = receipt["outcome"] == "created" and not receipt.get("replayed")
     except (request_intents.IntentError, intent_metadata.MetadataError) as exc:
         if exc.status == 403:
             raise ia.IntegrationError("disabled", 403, "account disabled") from None
@@ -539,7 +541,12 @@ def _requests_write(vr, found) -> Response:
         except Exception as exc:  # noqa: BLE001  the request is stored; an admin can retry it
             log.warning("request %s admitted but not dispatched (%s)",
                         receipt["request_id"], type(exc).__name__)
-        current = request_intents.get(user_id, receipt["request_id"])
+        try:
+            current = request_intents.get(user_id, receipt["request_id"])
+        except request_intents.IntentError:
+            # The request is committed. An owner disabled since then changes no stored fact, so
+            # the admission receipt stands rather than turning a created request into an error.
+            current = None
         if current is not None:
             current["outcome"] = "created"
             receipt = current

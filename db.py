@@ -839,22 +839,47 @@ def reconcile_wanted_episodes() -> int:
 
 def upsert_monitored_series(imdb_id: str, tmdb_id: int | None, title: str,
                             seasons: list[int], monitor_mode: str = "all",
-                            added_at_date: str | None = None) -> None:
+                            added_at_date: str | None = None, merge=None) -> dict | None:
+    """Store a show's monitoring row.
+
+    One row serves every requester of a show. A caller that must not lose what another request
+    stored passes merge(existing_row, monitor_mode, seasons, added_at_date), which returns the
+    mode, seasons and date to write. The read, the decision and the write then share one
+    write transaction, so two requests arriving together each see the other's result, and the
+    stored row is returned."""
+    if merge is None:
+        _write_monitored_series(_thread_conn(), imdb_id, tmdb_id, title, seasons, monitor_mode, added_at_date)
+        return None
+    conn = _thread_conn()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        row = conn.execute("SELECT * FROM monitored_series WHERE imdb_id=?", (imdb_id,)).fetchone()
+        monitor_mode, seasons, added_at_date = merge(dict(row) if row else None, monitor_mode, seasons, added_at_date)
+        _write_monitored_series(conn, imdb_id, tmdb_id, title, seasons, monitor_mode, added_at_date, commit=False)
+        stored = dict(conn.execute("SELECT * FROM monitored_series WHERE imdb_id=?", (imdb_id,)).fetchone())
+        conn.execute("COMMIT")
+        return stored
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
+
+
+def _write_monitored_series(conn, imdb_id, tmdb_id, title, seasons, monitor_mode, added_at_date, commit=True):
     seasons_str = ",".join(str(s) for s in seasons)
-    with _connect() as conn:
-        conn.execute(
-            """INSERT INTO monitored_series (imdb_id, tmdb_id, title, seasons, monitor_mode, added_at_date)
-               VALUES (?, ?, ?, ?, ?, COALESCE(?, strftime('%Y-%m-%d','now')))
-               ON CONFLICT(imdb_id) DO UPDATE SET
-                 tmdb_id=COALESCE(excluded.tmdb_id, tmdb_id),
-                 title=excluded.title,
-                 seasons=excluded.seasons,
-                 monitor_mode=excluded.monitor_mode,
-                 added_at_date=CASE WHEN excluded.monitor_mode='future' AND ? IS NOT NULL
-                   THEN excluded.added_at_date ELSE monitored_series.added_at_date END,
-                 status='active'""",
-            (imdb_id, tmdb_id, title, seasons_str, monitor_mode, added_at_date, added_at_date),
-        )
+    conn.execute(
+        """INSERT INTO monitored_series (imdb_id, tmdb_id, title, seasons, monitor_mode, added_at_date)
+           VALUES (?, ?, ?, ?, ?, COALESCE(?, strftime('%Y-%m-%d','now')))
+           ON CONFLICT(imdb_id) DO UPDATE SET
+             tmdb_id=COALESCE(excluded.tmdb_id, tmdb_id),
+             title=excluded.title,
+             seasons=excluded.seasons,
+             monitor_mode=excluded.monitor_mode,
+             added_at_date=CASE WHEN excluded.monitor_mode='future' AND ? IS NOT NULL
+               THEN excluded.added_at_date ELSE monitored_series.added_at_date END,
+             status='active'""",
+        (imdb_id, tmdb_id, title, seasons_str, monitor_mode, added_at_date, added_at_date),
+    )
+    if commit:
         conn.commit()
 
 
