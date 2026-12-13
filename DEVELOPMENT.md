@@ -690,7 +690,9 @@ headers along from the same address. Set `TRUSTED_PROXY_SECRET` (or
 router that runs forward-auth first remove any client-sent
 `X-Mycelium-Proxy-Secret` header (`TRUSTED_PROXY_SECRET_HEADER` renames it),
 then add its own. Without a matching header, or with no secret configured, the
-identity headers are ignored and the request is treated as anonymous. They are
+identity headers are ignored and the request is treated as anonymous. A secret
+file the app's user cannot read, or a secret under 32 characters, is logged as
+an error at most once a minute (never its content). The identity headers are
 also ignored on `/webhook`, `/torbox-webhook`, `/health`, `/healthz`,
 `/stream`, `/spore-stream`, `/spore-nfs`, `/assets` and `/static`, whatever the
 request carries. A secret file is read on each proxied request, so rotating it
