@@ -90,11 +90,7 @@ The v30 inventory re-pins `auth.py`, after the login hook began answering 404
 for a no-login path whose request line hides a separator or a parent step. No
 sink call is added, removed or moved; runtime completeness stays UNPROVED.
 
-The v30 inventory re-pins `app.py`, `config.py`, `db.py`, `integration_api.py` and
-`request_intents.py` for the signed request route, which is off unless
-`INTEGRATION_REQUEST_WRITES=true`. That route is a new caller of the existing
-
-The v30 inventory re-pins `app.py`, `config.py`, `db.py`, `integration_api.py`,
+The v31 inventory re-pins `app.py`, `config.py`, `db.py`, `integration_api.py`,
 `monitor.py` and `request_intents.py` for the signed request route, which is off unless
 `INTEGRATION_REQUEST_WRITES=true`. `monitor.py` and `app.py` also keep a selected-season
 monitoring scope through processing and never narrow a shared one, whatever mode a later

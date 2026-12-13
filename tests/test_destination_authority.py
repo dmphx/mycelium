@@ -15,10 +15,10 @@ import request_execution_plans as plans
 import request_plan_refresh as refresh
 from test_request_execution_plans import env, digest
 
-FIXTURE=Path(__file__).parent/'fixtures/destination-fence-model-v30-signed-request-writes.json'
-FIXTURE_SHA='47078e5dbcdb9dd65f9029d3669bf2cbc3168302b3666d8b97f05acd5229c432'
-INVENTORY=FIXTURE.with_name('destination-path-inventory-v30-signed-request-writes.json')
-INVENTORY_SHA='73804fc50a40bb11e2cd8df5e92b609b4fd3152b57ee5eb272713bf9657cbe67'
+FIXTURE=Path(__file__).parent/'fixtures/destination-fence-model-v31-signed-request-writes.json'
+FIXTURE_SHA='c676a181f225c2927c7d8be0d7303823fd317d4d58f083a0385810a839ee7bd5'
+INVENTORY=FIXTURE.with_name('destination-path-inventory-v31-signed-request-writes.json')
+INVENTORY_SHA='6df6d8a2437e43a365694357c4816decb33519cda314f1482b9c5a984fe94833'
 MODEL=json.loads(FIXTURE.read_text())
 MEMBERS=[(kind,member) for kind in ('writer','reader') for member in MODEL[kind+'s']]
 
@@ -810,8 +810,22 @@ def test_spore_tree_initializing_inventory_keeps_prior_scope_and_exact_parent():
         assert current[key]==before[key]
 
 
-def test_signed_request_writes_inventory_keeps_prior_scope_and_exact_parent():
+def test_v30_repins_only_the_public_path_spelling():
     parent=INVENTORY.with_name('destination-path-inventory-v29-spore-tree-initializing.json')
+    before=json.loads(parent.read_bytes());current=json.loads(INVENTORY.with_name('destination-path-inventory-v30-public-path-spelling.json').read_bytes())
+    assert current['parent_inventory_sha256']==hashlib.sha256(parent.read_bytes()).hexdigest()
+    assert current['added_audited_paths']==[]
+    assert {x['path'] for x in current['reviewed_source_changes']}=={'auth.py'}
+    changed=[a['path'] for a,b in zip(current['audited_python_files'],before['audited_python_files'],strict=True) if a!=b]
+    assert changed==['auth.py']
+    assert [a['path'] for a in current['audited_python_files']]==[b['path'] for b in before['audited_python_files']]
+    assert current['static_sink_calls']==before['static_sink_calls']
+    for key in ['omitted_runtime_domains','required_before_live_authority','runtime_completeness','source_search_is_completeness_proof','model_qualification_only']:
+        assert current[key]==before[key]
+
+
+def test_signed_request_writes_inventory_keeps_prior_scope_and_exact_parent():
+    parent=INVENTORY.with_name('destination-path-inventory-v30-public-path-spelling.json')
     before=json.loads(parent.read_bytes());current=json.loads(INVENTORY.read_bytes())
     assert current['parent_inventory_sha256']==hashlib.sha256(parent.read_bytes()).hexdigest()
     assert current['added_audited_paths']==[]
