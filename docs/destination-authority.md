@@ -89,3 +89,8 @@ runtime completeness stays UNPROVED.
 The v30 inventory re-pins `auth.py`, after the login hook began answering 404
 for a no-login path whose request line hides a separator or a parent step. No
 sink call is added, removed or moved; runtime completeness stays UNPROVED.
+
+The v31 inventory re-pins `auth.py` again, after the same hook began answering
+404 for any request line that is not a plain path (one leading slash), and for
+`/spore-nfs/` whenever the request came through a proxy. No destination sink,
+audited path or model input changed.

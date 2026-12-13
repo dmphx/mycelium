@@ -15,10 +15,10 @@ import request_execution_plans as plans
 import request_plan_refresh as refresh
 from test_request_execution_plans import env, digest
 
-FIXTURE=Path(__file__).parent/'fixtures/destination-fence-model-v31-proxy-identity-secret.json'
-FIXTURE_SHA='f11282c7562d27e48cd6fd01edcd8824f79094b4dabfb1cf47cbb7280b6acb93'
-INVENTORY=FIXTURE.with_name('destination-path-inventory-v31-proxy-identity-secret.json')
-INVENTORY_SHA='4af095598407f01ef7dad667956f1d28474621ecf7e76f9f64e26982b187348d'
+FIXTURE=Path(__file__).parent/'fixtures/destination-fence-model-v32-internal-spore-listing.json'
+FIXTURE_SHA='354cd8066fcfd2ec6b404f95df1682830b587ade9981cf1a8ef55c79ec2ef6c6'
+INVENTORY=FIXTURE.with_name('destination-path-inventory-v32-internal-spore-listing.json')
+INVENTORY_SHA='ed985f274da77664199c4b48779bda6f2de48ab7ba1a793b83c593a50e04dbb9'
 MODEL=json.loads(FIXTURE.read_text())
 MEMBERS=[(kind,member) for kind in ('writer','reader') for member in MODEL[kind+'s']]
 
@@ -826,6 +826,20 @@ def test_v30_repins_only_the_public_path_spelling():
 
 def test_v31_repins_only_the_proxy_identity_secret():
     parent=INVENTORY.with_name('destination-path-inventory-v30-public-path-spelling.json')
+    before=json.loads(parent.read_bytes());current=json.loads(INVENTORY.with_name('destination-path-inventory-v31-proxy-identity-secret.json').read_bytes())
+    assert current['parent_inventory_sha256']==hashlib.sha256(parent.read_bytes()).hexdigest()
+    assert current['added_audited_paths']==[]
+    assert {x['path'] for x in current['reviewed_source_changes']}=={'auth.py'}
+    changed=[a['path'] for a,b in zip(current['audited_python_files'],before['audited_python_files'],strict=True) if a!=b]
+    assert changed==['auth.py']
+    assert [a['path'] for a in current['audited_python_files']]==[b['path'] for b in before['audited_python_files']]
+    assert current['static_sink_calls']==before['static_sink_calls']
+    for key in ['omitted_runtime_domains','required_before_live_authority','runtime_completeness','source_search_is_completeness_proof','model_qualification_only']:
+        assert current[key]==before[key]
+
+
+def test_v32_repins_only_the_request_line_and_listing_rules():
+    parent=INVENTORY.with_name('destination-path-inventory-v31-proxy-identity-secret.json')
     before=json.loads(parent.read_bytes());current=json.loads(INVENTORY.read_bytes())
     assert current['parent_inventory_sha256']==hashlib.sha256(parent.read_bytes()).hexdigest()
     assert current['added_audited_paths']==[]
