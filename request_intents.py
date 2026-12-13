@@ -430,8 +430,10 @@ def _admit_locked(conn, user_id, key, sem, raw, media, scope, scope_json, scope_
     replay = _replay(conn, user_id, key, sem)
     if replay is not None:
         # Another call with this key committed first. The stored outcome names what that call
-        # did; this one created nothing, and the mark lets a caller tell the two apart.
-        replay["replayed"] = True
+        # did; this one created nothing. The signed route must tell the two apart, so its
+        # receipt carries a mark; every other caller gets the stored receipt unchanged.
+        if native:
+            replay["replayed"] = True
         return replay
     existing = conn.execute(
         """SELECT request_id FROM request_intents

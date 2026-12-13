@@ -45,7 +45,7 @@
         },
         {
           "path": "request_intents.py",
-          "sha256": "05339949ea0fceecea717d586edb8fc7b33624fefb8531cea375a08b2f7d4534"
+          "sha256": "2915cf77e3ccfb6e096e85078f183bbb3dbc503f83b83bf881237461537e3b12"
         }
       ],
       "finding": "Legacy retry reconstructs MediaRequest without original native owner/scope generation. Intent outbox is a separate lease, not all-writer coverage.",
@@ -624,7 +624,7 @@
     },
     {
       "path": "request_intents.py",
-      "sha256": "05339949ea0fceecea717d586edb8fc7b33624fefb8531cea375a08b2f7d4534"
+      "sha256": "2915cf77e3ccfb6e096e85078f183bbb3dbc503f83b83bf881237461537e3b12"
     },
     {
       "path": "request_plan_refresh.py",
@@ -1943,7 +1943,7 @@
     {
       "path": "request_intents.py",
       "old_sha256": "9347afe68aea8ae41a37e366c256ca22bd551fed7683ff342b232a8002dfc9e3",
-      "new_sha256": "05339949ea0fceecea717d586edb8fc7b33624fefb8531cea375a08b2f7d4534"
+      "new_sha256": "2915cf77e3ccfb6e096e85078f183bbb3dbc503f83b83bf881237461537e3b12"
     }
   ],
   "review_scope": "Signed request route admits into the existing native dispatch boundary behind a default-off switch. Exact same sink membership, line movement only; one new caller of the unfenced native dispatch group; no runtime authority. The monitor keeps a selected-season scope through processing and a selected request never narrows a shared monitored row; same writes through the same calls.",
