@@ -340,7 +340,7 @@
     },
     {
       "path": "auth.py",
-      "sha256": "69b0c09c2d446e2ea76149bb819dd7dc31d090dd29ec33b15318c55099a65a7a"
+      "sha256": "15966e457b110d868ccc6bf2d66487cb8da8df97b1fa130246d42f40c851c9e6"
     },
     {
       "path": "auto_approve.py",
@@ -1912,8 +1912,8 @@
     "Proof of no new admission while fenced, cross-process CAS and source-bound rollback; no timestamps or zero observed sessions as absence proof"
   ],
   "model_qualification_only": "Closed synthetic entrypoints can exercise mechanics. A registered hash/list is not an issued live authority or an unforgeable completeness certificate.",
-  "snapshot_revision": "v30-signed-request-writes",
-  "parent_inventory_sha256": "194250366cb9dbe1b6da4210326436e427bc01b53a8b0109838c27d8c07eaed6",
+  "snapshot_revision": "v31-signed-request-writes",
+  "parent_inventory_sha256": "2123e09f782d7360bbd74a274c35873c8e0eb0f2a309171b5549596d01190061",
   "reviewed_source_changes": [
     {
       "path": "app.py",
