@@ -169,6 +169,14 @@ def test_one_request_decides_once_even_if_the_secret_changes_meanwhile(monkeypat
         assert auth._proxy_user() is None                           # the next request sees the new secret
         monkeypatch.setenv("TRUSTED_PROXY_SECRET", SECRET)
         assert auth._proxy_user() is None
+    # The answer belongs to the request, not to an application context that spans several.
+    with app.app_context():
+        with app.test_request_context("/ui/api/session", headers=headers):
+            assert auth._proxy_user() == "someone"
+        with app.test_request_context("/ui/api/session", headers={"X-User": "someone"}):
+            assert auth._proxy_user() is None
+        with app.test_request_context("/ui/api/session", headers={**headers, "X-User": "other"}):
+            assert auth._proxy_user() == "other"
 
 
 def test_the_secret_is_not_read_for_a_request_the_cheaper_rules_already_refuse(monkeypatch):

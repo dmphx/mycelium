@@ -220,12 +220,12 @@ def _proxy_user() -> str | None:
     differ if the file was replaced between them; the answer is kept for the
     request instead.
     """
-    from flask import g
-    try:
-        return g._mycelium_proxy_user
-    except AttributeError:
-        g._mycelium_proxy_user = _decide_proxy_user()
-        return g._mycelium_proxy_user
+    # Kept on the request itself, not on the application context, which can
+    # outlive a request when a caller pushes one around several of them.
+    kept = request.environ
+    if "mycelium.proxy_user" not in kept:
+        kept["mycelium.proxy_user"] = _decide_proxy_user()
+    return kept["mycelium.proxy_user"]
 
 
 def _decide_proxy_user() -> str | None:
