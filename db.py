@@ -1433,6 +1433,14 @@ def insert_virtual_item(token: str, info_hash: str, magnet: str, title: str,
         return cur.lastrowid  # type: ignore[return-value]
 
 
+def _log_release_swap(row: dict, info_hash: str, cleared_files: list[str]) -> None:
+    """One line per swap, the proof that the old release's metadata went with
+    it. Row ID and counts only: no title, token or path."""
+    log.info("Release swap: item=%d new_hash=%s cleared_files=%d cleared_tracks=%d",
+             row["id"], "yes" if info_hash.lower() != row["info_hash"].lower() else "no",
+             len(cleared_files), int(row["spore_tracks"] is not None))
+
+
 def update_virtual_item_upgrade(token: str, info_hash: str, magnet: str,
                                  quality: str | None, source: str | None) -> None:
     """Swap in a better torrent for an existing virtual item (upgrade). Clears the
@@ -1442,8 +1450,7 @@ def update_virtual_item_upgrade(token: str, info_hash: str, magnet: str,
         conn.execute('BEGIN IMMEDIATE')
         try:
             row = conn.execute('SELECT * FROM virtual_items WHERE token=?', (token,)).fetchone()
-            if row is not None:
-                spore_metadata.invalidate(dict(row))
+            cleared = spore_metadata.invalidate(dict(row)) if row is not None else []
             conn.execute(
             """UPDATE virtual_items
                SET info_hash=?, magnet=?, quality=?, source=?,
@@ -1455,6 +1462,8 @@ def update_virtual_item_upgrade(token: str, info_hash: str, magnet: str,
         except BaseException:
             conn.rollback()
             raise
+    if row is not None:
+        _log_release_swap(row, info_hash, cleared)
 
 
 def repoint_virtual_item(token: str, old_hash: str, info_hash: str, magnet: str,
@@ -1472,7 +1481,7 @@ def repoint_virtual_item(token: str, old_hash: str, info_hash: str, magnet: str,
             if row is None:
                 conn.rollback()
                 return False
-            spore_metadata.invalidate(dict(row))
+            cleared = spore_metadata.invalidate(dict(row))
             cur = conn.execute(
             """UPDATE virtual_items
                SET info_hash=?, magnet=?, quality=?, source=?, size_gb=?,
@@ -1483,10 +1492,12 @@ def repoint_virtual_item(token: str, old_hash: str, info_hash: str, magnet: str,
             (info_hash.lower(), magnet, quality, source, size_gb, token, old_hash),
             )
             conn.commit()
-            return cur.rowcount == 1
         except BaseException:
             conn.rollback()
             raise
+    if cur.rowcount == 1:
+        _log_release_swap(row, info_hash, cleared)
+    return cur.rowcount == 1
 
 
 def get_upgradeable_virtual_items() -> list[dict]:

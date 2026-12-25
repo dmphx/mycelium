@@ -86,6 +86,50 @@ def test_release_changes_invalidate_all_three_metadata_forms(world, route):
     assert manifest['source_paths'] == [str(fsh), str(minfo)]
 
 
+@pytest.mark.parametrize('route', ['upgrade', 'repoint'])
+def test_release_swap_leaves_one_log_line_without_a_name(world, route, caplog):
+    db, tmp = world
+    seed(db, 'secret-name')
+    item_id = db.get_virtual_item('secret-name')['id']
+    caplog.set_level('INFO')
+
+    def swap(new, old):
+        if route == 'upgrade':
+            db.update_virtual_item_upgrade('secret-name', new, 'm', '1080p', 'src')
+        else:
+            assert db.repoint_virtual_item('secret-name', old, new, 'm', '1080p', 'src', 1.0)
+
+    def lines():
+        found = [r.getMessage() for r in caplog.records if 'Release swap' in r.getMessage()]
+        caplog.clear()
+        return found
+
+    swap('new', 'old')
+    assert 'secret-name' not in caplog.text
+    assert lines() == [f'Release swap: item={item_id} new_hash=yes cleared_files=2 cleared_tracks=1']
+    swap('NEW', 'new')
+    # The first swap left an emptied minfo behind, and no tracks.
+    assert lines() == [f'Release swap: item={item_id} new_hash=no cleared_files=1 cleared_tracks=0']
+
+
+@pytest.mark.parametrize('route', ['upgrade', 'repoint'])
+def test_a_swap_that_did_not_happen_leaves_no_log_line(world, route, caplog):
+    db, tmp = world
+    fsh, minfo, stub = seed(db)
+    minfo.write_text('token=foreign\nsize=1\n')
+    caplog.set_level('INFO')
+    if route == 'upgrade':
+        with pytest.raises(ValueError):
+            db.update_virtual_item_upgrade('key', 'new', 'm', None, None)
+        db.update_virtual_item_upgrade('unknown', 'new', 'm', None, None)
+    else:
+        with pytest.raises(ValueError):
+            db.repoint_virtual_item('key', 'old', 'new', 'm', None, None, 1)
+        assert db.repoint_virtual_item('key', 'not-old', 'new', 'm', None, None, 1) is False
+        assert db.repoint_virtual_item('unknown', 'old', 'new', 'm', None, None, 1) is False
+    assert 'Release swap' not in caplog.text
+
+
 def test_wrong_compare_and_swap_preserves_all_metadata(world):
     db, tmp = world
     paths = seed(db)
