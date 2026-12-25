@@ -310,17 +310,35 @@ def _rate_limited_now() -> bool:
     return _t.monotonic() < _mylist_cooldown_until
 
 
-def iter_torrents(timeout: int = 30, max_pages: int = 20):
-    """Yield TorBox torrents a page at a time without retaining the full account."""
+def _item_not_found(resp) -> bool:
+    return resp.status_code in (200, 404) and _error_code(resp) == "ITEM_NOT_FOUND"
+
+
+class ListingIncomplete(RuntimeError):
+    """The account listing ended before its real end."""
+
+
+def iter_torrents(timeout: int = 30, max_pages: int = 20, complete: bool = False):
+    """Yield TorBox torrents a page at a time without retaining the full account.
+
+    With complete=True the listing is fresh (TorBox's own copy can be ten
+    minutes old) and either reaches its real end or raises: a caller that
+    concludes something from what is NOT in the list must not work on half."""
     url = f"{_base_url().rstrip('/')}/torrents/mylist"
     seen_ids: set[int] = set()
     offset = 0
     limit = 1000
     for _ in range(max_pages):
-        resp = requests.get(url, headers=_headers(), timeout=timeout,
-                            params={"limit": limit, "offset": offset})
+        params = {"limit": limit, "offset": offset}
+        if complete:
+            params["bypass_cache"] = "true"
+        resp = requests.get(url, headers=_headers(), timeout=timeout, params=params)
+        if complete and offset and _item_not_found(resp):
+            break
         if resp.status_code == 403:
             log.warning("TorBox mylist returned 403 - API key invalid or plan restriction")
+            if complete:
+                raise ListingIncomplete("403")
             return
         if resp.status_code == 429:
             _note_rate_limit(resp)
@@ -328,7 +346,12 @@ def iter_torrents(timeout: int = 30, max_pages: int = 20):
         resp.raise_for_status()
         payload = resp.json() or {}
         page = payload.get("data", []) or []
+        if complete and (payload.get("success") is not True or not isinstance(payload.get("data"), list)):
+            raise ListingIncomplete("no list in the answer")
         new = [t for t in page if t.get("id") not in seen_ids]
+        if complete and len(new) < len(page):
+            # The list moved while it was read, so something may be missing.
+            raise ListingIncomplete("pages overlap")
         if not new:
             break
         for item in new:
@@ -337,6 +360,20 @@ def iter_torrents(timeout: int = 30, max_pages: int = 20):
         if len(page) < limit:
             break
         offset += limit
+    else:
+        if complete:
+            raise ListingIncomplete("more pages than allowed")
+
+
+def torrent_is_gone(torrent_id: int, timeout: int = 15) -> bool:
+    """True only when TorBox says that the account does not have this torrent.
+    Every other answer, and none, counts as "still there"."""
+    try:
+        return _item_not_found(requests.get(
+            f"{_base_url().rstrip('/')}/torrents/mylist", headers=_headers(), timeout=timeout,
+            params={"id": torrent_id, "bypass_cache": "true"}))
+    except requests.RequestException:
+        return False
 
 
 def list_torrents(timeout: int = 30, force_refresh: bool = False,
