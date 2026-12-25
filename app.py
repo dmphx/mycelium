@@ -568,6 +568,18 @@ def _start_scheduler() -> BackgroundScheduler:
         log.info("Scheduled Catbox GC every %dm (idle threshold %dm)",
                  CATBOX_GC_INTERVAL_MINUTES, cfg.CATBOX_IDLE_MINUTES)
 
+        # Needs the clean-up above: that is what lets a title go again.
+        if cfg.SPORE_ENABLED:
+            import keep_ready
+            scheduler.add_job(
+                keep_ready.run_once,
+                trigger="interval", minutes=keep_ready.INTERVAL_MINUTES,
+                id="keep_ready", next_run_time=None,
+                max_instances=1, coalesce=True,
+            )
+            log.info("Scheduled keep-ready every %dm (does nothing unless KEEP_READY_ENABLED)",
+                     keep_ready.INTERVAL_MINUTES)
+
     if BACKUP_INTERVAL_HOURS > 0:
         scheduler.add_job(
             backup.run,

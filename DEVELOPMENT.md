@@ -516,6 +516,7 @@ Full reference: [`.env.example`](.env.example). Key variables:
 | `STREMIO_ADDON_URLS` | *(empty)* | Comma-separated standard addon roots, including self-hosted Comet |
 | `PLAYBACK_PROFILE` | `balanced` | Compatibility ranking: `balanced`, `apple_tv`, or `web` |
 | `SAFE_NEXT_EPISODE_PREPARE` | `true` | Validate one following episode without CDN media reads |
+| `KEEP_READY_ENABLED` | `false` | Keep started titles and next episodes in TorBox (at most 200, 10 adds an hour) |
 | `IDENTITY_REPAIR_INTERVAL_HOURS` | `24` | Conservative virtual-item identity repair interval |
 | `WEBDAV_ENABLED` | `false` | Serve library as virtual .mkv files (Plex) |
 | `DISCORD_WEBHOOK_URL` | *(empty)* | Optional notifications (also configurable in Settings > Notifications) |

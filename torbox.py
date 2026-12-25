@@ -126,7 +126,8 @@ def createtorrent_usage(window_sec: int = 3600) -> dict:
 _CREATETORRENT_LIMIT_HOUR = 60   # TorBox: 60/hour per IP
 _CREATETORRENT_LIMIT_MIN  = 10   # TorBox: 10/min edge burst limit
 # Unattended callers that can always wait for the next hour.
-_BACKGROUND_REASONS = frozenset({"upgrade", "upgrade-pack", "cleanup-repair", "preload"})
+_BACKGROUND_REASONS = frozenset({"upgrade", "upgrade-pack", "cleanup-repair", "preload",
+                                 "keep-ready"})
 _BACKGROUND_LIMIT_HOUR = 40
 _BACKGROUND_LIMIT_MIN  = 6
 
@@ -136,19 +137,45 @@ class RateLimited(Exception):
     we never even send a request we know TorBox will reject with 429."""
 
 
-def add_magnet(magnet: str, timeout: int = 30, reason: str = "unknown") -> dict:
+class AddRefused(RuntimeError):
+    """TorBox answered and did not add the torrent. `code` is its error code."""
+
+    def __init__(self, message: str, code: str = "") -> None:
+        super().__init__(message)
+        self.code = code
+
+
+def _error_code(resp) -> str:
+    try:
+        return str((resp.json() or {}).get("error") or "")
+    except (ValueError, AttributeError):
+        return ""
+
+
+def add_magnet(magnet: str, timeout: int = 30, reason: str = "unknown",
+               only_cached: bool = False) -> dict:
+    """Add a torrent to the account.
+
+    only_cached asks TorBox to add it only when it holds the files already, and
+    raises AddRefused with TorBox's code for every refusal. That includes
+    DUPLICATE_ITEM, so the caller knows that the torrent is not its own."""
     url = f"{_base_url().rstrip('/')}/torrents/createtorrent"
     # Client-side guard: check both the 60/hour and the 10/minute edge limits,
     # and reserve the slot in the same locked step (see _reserve_createtorrent_slot).
     entry = _reserve_createtorrent_slot(reason)
     log.info("createtorrent [%s]: %s", reason, magnet[:80])
     try:
-        resp = requests.post(url, headers=_headers(), data={"magnet": magnet}, timeout=timeout)
+        data = {"magnet": magnet}
+        if only_cached:
+            data["add_only_if_cached"] = "true"
+        resp = requests.post(url, headers=_headers(), data=data, timeout=timeout)
         if resp.status_code == 429:
             retry_after = int(resp.headers.get("Retry-After", 60))
             log.warning("createtorrent [%s] got 429 from TorBox (Retry-After=%ds)  -  raising RateLimited",
                         reason, retry_after)
             raise RateLimited()
+        if only_cached and 400 <= resp.status_code < 500:
+            raise AddRefused(f"Torbox add refused: HTTP {resp.status_code}", _error_code(resp))
         resp.raise_for_status()
     except Exception:
         # TorBox never actually accepted this call - give the slot back.
@@ -156,6 +183,8 @@ def add_magnet(magnet: str, timeout: int = 30, reason: str = "unknown") -> dict:
         raise
     _persist_createtorrent(*entry)
     payload = resp.json() or {}
+    if only_cached and not payload.get("success", False):
+        raise AddRefused("Torbox add refused", str(payload.get("error") or ""))
     if not payload.get("success", False):
         # DUPLICATE_ITEM means the torrent is already in TorBox  -  treat as success
         if payload.get("error") == "DUPLICATE_ITEM":

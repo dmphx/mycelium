@@ -308,6 +308,9 @@ CATBOX_GC_INTERVAL_MINUTES = _env_int("CATBOX_GC_INTERVAL_MINUTES", 10)
 # register a virtual .strm  -  defer createtorrent to first playback. Massively
 # reduces createtorrent (60/hour) usage for large libraries. Movies only for now.
 CATBOX_LAZY_ADD = _env("CATBOX_LAZY_ADD", "false").lower() in ("1", "true", "yes")
+# Keep the titles people are likely to play next in TorBox: what somebody started
+# and the next episode of what somebody watched. See keep_ready.py for the limits.
+KEEP_READY_ENABLED = _env("KEEP_READY_ENABLED", "false").lower() in ("1", "true", "yes")
 # Pre-add the torrent to TorBox in the background when a .strm is created,
 # so first playback is instant instead of waiting for createtorrent.
 # Only fires for cached torrents (no slot cost). Falls back to catbox on failure.

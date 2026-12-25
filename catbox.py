@@ -25,6 +25,7 @@ import db
 import settings as _settings
 import torbox
 from config import CATBOX_HOST, CATBOX_IDLE_MINUTES as _CATBOX_IDLE_MINUTES_DEFAULT
+from config import KEEP_READY_ENABLED as _KEEP_READY_ENABLED_DEFAULT
 
 log = logging.getLogger(__name__)
 
@@ -1321,15 +1322,34 @@ def _sweep_caches() -> None:
             del _recent_tokens[t]
 
 
+# keep_ready renews its list every half hour. After this long without a renewal
+# the list no longer holds titles back from the clean-up.
+_KEEP_READY_MAX_AGE_HOURS = 48
+
+
+def _keep_ready_hashes() -> set[str]:
+    """Releases the clean-up leaves alone; empty when keep-ready is off."""
+    if not _settings.get("KEEP_READY_ENABLED", _KEEP_READY_ENABLED_DEFAULT):
+        return set()
+    return db.get_keep_ready_hashes(_KEEP_READY_MAX_AGE_HOURS)
+
+
 def release_idle() -> int:
     """Remove TorBox items idle longer than CATBOX_IDLE_MINUTES. Returns count released."""
     _sweep_caches()
+    try:
+        kept = _keep_ready_hashes()
+    except Exception as exc:
+        log.warning("Catbox: keep-ready list not readable (%s), nothing released", exc)
+        return 0
     idle_minutes = _settings.get("CATBOX_IDLE_MINUTES", _CATBOX_IDLE_MINUTES_DEFAULT)
     cutoff = datetime.utcnow() - timedelta(minutes=idle_minutes)
     cutoff_iso = cutoff.strftime("%Y-%m-%d %H:%M:%S")
     items = db.get_idle_virtual_items(cutoff_iso)
     released = 0
     for item in items:
+        if (item.get("info_hash") or "").lower() in kept:
+            continue
         try:
             deleted = torbox.delete_torrent(item["torbox_id"])
             if not deleted:
