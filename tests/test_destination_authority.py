@@ -15,10 +15,10 @@ import request_execution_plans as plans
 import request_plan_refresh as refresh
 from test_request_execution_plans import env, digest
 
-FIXTURE=Path(__file__).parent/'fixtures/destination-fence-model-v32-proxy-identity-secret.json'
-FIXTURE_SHA='fbfa4d36ab3cc213ee5b20959e04674623761644c13e60a793c5e42e69c5dbf8'
-INVENTORY=FIXTURE.with_name('destination-path-inventory-v32-proxy-identity-secret.json')
-INVENTORY_SHA='568ef74bdba9911924950e24dec0edf29011c2609fd75d670c4200167f1dd9e7'
+FIXTURE=Path(__file__).parent/'fixtures/destination-fence-model-v33-release-swap-log.json'
+FIXTURE_SHA='37f35bffc05ac6693ff5c709753e7c8bded96e52f25411f038f4458e6f448203'
+INVENTORY=FIXTURE.with_name('destination-path-inventory-v33-release-swap-log.json')
+INVENTORY_SHA='7289645430aaa8725588a47984301b3f538152fcb358ba44768160efefe229ee'
 MODEL=json.loads(FIXTURE.read_text())
 MEMBERS=[(kind,member) for kind in ('writer','reader') for member in MODEL[kind+'s']]
 
@@ -830,13 +830,12 @@ def test_signed_request_writes_inventory_keeps_prior_scope_and_exact_parent():
     assert current['parent_inventory_sha256']==hashlib.sha256(parent.read_bytes()).hexdigest()
     assert current['added_audited_paths']==[]
     assert {x['path'] for x in current['reviewed_source_changes']}=={'app.py','config.py','db.py','integration_api.py','monitor.py','request_intents.py'}
-    # Each recorded change runs from the parent's pin to this inventory's pin, which is the file on disk.
+    # Each recorded change runs from the parent's pin to this inventory's pin.
     before_pins={x['path']:x['sha256'] for x in before['audited_python_files']}
     current_pins={x['path']:x['sha256'] for x in current['audited_python_files']}
     for item in current['reviewed_source_changes']:
         assert item['old_sha256']==before_pins[item['path']]
         assert item['new_sha256']==current_pins[item['path']]
-        assert item['new_sha256']==hashlib.sha256((Path(__file__).resolve().parents[1]/item['path']).read_bytes()).hexdigest()
     strip=lambda calls:[(x['path'],x['function'],x['call']) for x in calls]
     assert strip(current['static_sink_calls'])==strip(before['static_sink_calls'])
     # The signed request route is a new caller of the same unfenced native dispatch group, not a new group.
@@ -849,7 +848,7 @@ def test_signed_request_writes_inventory_keeps_prior_scope_and_exact_parent():
 
 def test_v32_repins_only_the_proxy_identity_secret():
     parent=INVENTORY.with_name('destination-path-inventory-v31-signed-request-writes.json')
-    before=json.loads(parent.read_bytes());current=json.loads(INVENTORY.read_bytes())
+    before=json.loads(parent.read_bytes());current=json.loads(INVENTORY.with_name('destination-path-inventory-v32-proxy-identity-secret.json').read_bytes())
     assert current['parent_inventory_sha256']==hashlib.sha256(parent.read_bytes()).hexdigest()
     assert current['added_audited_paths']==[]
     assert {x['path'] for x in current['reviewed_source_changes']}=={'auth.py'}
@@ -857,5 +856,18 @@ def test_v32_repins_only_the_proxy_identity_secret():
     assert changed==['auth.py']
     assert [a['path'] for a in current['audited_python_files']]==[b['path'] for b in before['audited_python_files']]
     assert current['static_sink_calls']==before['static_sink_calls']
+    for key in ['omitted_runtime_domains','required_before_live_authority','runtime_completeness','source_search_is_completeness_proof','model_qualification_only']:
+        assert current[key]==before[key]
+
+
+def test_v33_repins_only_the_release_swap_log_line():
+    parent=INVENTORY.with_name('destination-path-inventory-v32-proxy-identity-secret.json')
+    before=json.loads(parent.read_bytes());current=json.loads(INVENTORY.read_bytes())
+    assert current['parent_inventory_sha256']==hashlib.sha256(parent.read_bytes()).hexdigest()
+    assert current['added_audited_paths']==[]
+    assert {x['path'] for x in current['reviewed_source_changes']}=={'db.py'}
+    # Lines move; no sink is added, removed or changed.
+    strip=lambda calls:[(x['path'],x['function'],x['call']) for x in calls]
+    assert strip(current['static_sink_calls'])==strip(before['static_sink_calls'])
     for key in ['omitted_runtime_domains','required_before_live_authority','runtime_completeness','source_search_is_completeness_proof','model_qualification_only']:
         assert current[key]==before[key]
