@@ -6,6 +6,9 @@ All notable changes to Mycelium are documented in this file.
 
 ### Fixed
 
+- A title that moves to another release now leaves one log line ("Release swap")
+  with its row ID and what was cleared, so the clean-up of the old release's
+  metadata can be checked afterwards
 - Proxy sign-in no longer trusts identity headers on the proxy's address
   alone. A router without forward-auth could pass a client's own username
   header to Mycelium, which then signed that name in. The authenticating
