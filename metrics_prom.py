@@ -59,6 +59,32 @@ spore_background_deferred_total = Counter(
     "Background media jobs deferred for active Plex playback",
     ["job"],
 )
+keep_ready_titles = Gauge(
+    "mycelium_keep_ready_titles",
+    "Titles of the keep-ready list after its last run",
+    ["state"],
+)
+keep_ready_added_total = Counter(
+    "mycelium_keep_ready_added_total",
+    "Titles the keep-ready job added to TorBox",
+)
+keep_ready_refused = Gauge(
+    "mycelium_keep_ready_refused",
+    "Titles the last keep-ready run did not add, by reason",
+    ["reason"],
+)
+
+
+def record_keep_ready(result: dict | None) -> None:
+    """Publish one keep-ready run; None means the feature is off."""
+    result = result or {}
+    for state in ("listed", "ready", "waiting", "held"):
+        keep_ready_titles.labels(state=state).set(result.get(state, 0))
+    keep_ready_refused.clear()
+    for reason, count in result.get("refused", {}).items():
+        keep_ready_refused.labels(reason=reason).set(count)
+    if result.get("added"):
+        keep_ready_added_total.inc(result["added"])
 spore_http_backpressure_total = Counter(
     "mycelium_spore_http_backpressure_total",
     "Retryable HTTP responses returned before a Spore stream body",
