@@ -2716,14 +2716,20 @@ def get_enrichment_tokens_by_state(state: str) -> list[str]:
 
 
 def get_idle_virtual_items(cutoff_iso: str) -> list[dict]:
-    """Items with a torbox_id and either last_played < cutoff or never played + created < cutoff."""
+    """Items with a torbox_id and either last_played < cutoff or never played + created < cutoff.
+
+    A TorBox torrent can serve several items (a season pack). As long as one of
+    them is not idle, none of them is returned: releasing the torrent would take
+    it away from the title that is in use."""
     with _connect() as conn:
         rows = conn.execute(
             """SELECT * FROM virtual_items
                WHERE torbox_id IS NOT NULL
-                 AND (
-                   (last_played IS NOT NULL AND last_played < ?)
-                   OR (last_played IS NULL AND created_at < ?)
+                 AND COALESCE(last_played, created_at) < ?
+                 AND torbox_id NOT IN (
+                   SELECT torbox_id FROM virtual_items
+                    WHERE torbox_id IS NOT NULL
+                      AND COALESCE(last_played, created_at) >= ?
                  )""",
             (cutoff_iso, cutoff_iso),
         ).fetchall()
