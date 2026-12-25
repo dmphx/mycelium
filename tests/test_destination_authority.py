@@ -15,10 +15,10 @@ import request_execution_plans as plans
 import request_plan_refresh as refresh
 from test_request_execution_plans import env, digest
 
-FIXTURE=Path(__file__).parent/'fixtures/destination-fence-model-v33-release-swap-log.json'
-FIXTURE_SHA='37f35bffc05ac6693ff5c709753e7c8bded96e52f25411f038f4458e6f448203'
-INVENTORY=FIXTURE.with_name('destination-path-inventory-v33-release-swap-log.json')
-INVENTORY_SHA='7289645430aaa8725588a47984301b3f538152fcb358ba44768160efefe229ee'
+FIXTURE=Path(__file__).parent/'fixtures/destination-fence-model-v34-keep-ready.json'
+FIXTURE_SHA='6845b0e1b96a06ca5740b66550ca8125cf554b1bfd1b6847b678cac84db91158'
+INVENTORY=FIXTURE.with_name('destination-path-inventory-v34-keep-ready.json')
+INVENTORY_SHA='4236e71c17a60b7ee71f0fa3b519b453efd651ab080906667f34c510b126203b'
 MODEL=json.loads(FIXTURE.read_text())
 MEMBERS=[(kind,member) for kind in ('writer','reader') for member in MODEL[kind+'s']]
 
@@ -88,7 +88,7 @@ def test_source_inventory_has_actual_unfenced_writers_and_reader_unknowns(case):
     assert all(not x['runtime_authority_complete'] for x in inventory['reader_domains'])
     for item in inventory['audited_python_files']+[pin for x in inventory['writer_groups']+inventory['reader_domains'] for pin in x['source_files']]:
         assert hashlib.sha256((source/item['path']).read_bytes()).hexdigest()==item['sha256']
-    assert len(inventory['audited_python_files'])==113 and len(inventory['static_sink_calls'])==186
+    assert len(inventory['audited_python_files'])==114 and len(inventory['static_sink_calls'])==186
     from tools.source_inventory import sink_calls
     assert inventory['static_sink_calls']==sink_calls(source, [x['path'] for x in inventory['audited_python_files']])
     assert inventory['omitted_runtime_domains']
@@ -862,10 +862,23 @@ def test_v32_repins_only_the_proxy_identity_secret():
 
 def test_v33_repins_only_the_release_swap_log_line():
     parent=INVENTORY.with_name('destination-path-inventory-v32-proxy-identity-secret.json')
-    before=json.loads(parent.read_bytes());current=json.loads(INVENTORY.read_bytes())
+    before=json.loads(parent.read_bytes());current=json.loads(INVENTORY.with_name('destination-path-inventory-v33-release-swap-log.json').read_bytes())
     assert current['parent_inventory_sha256']==hashlib.sha256(parent.read_bytes()).hexdigest()
     assert current['added_audited_paths']==[]
     assert {x['path'] for x in current['reviewed_source_changes']}=={'db.py'}
+    # Lines move; no sink is added, removed or changed.
+    strip=lambda calls:[(x['path'],x['function'],x['call']) for x in calls]
+    assert strip(current['static_sink_calls'])==strip(before['static_sink_calls'])
+    for key in ['omitted_runtime_domains','required_before_live_authority','runtime_completeness','source_search_is_completeness_proof','model_qualification_only']:
+        assert current[key]==before[key]
+
+
+def test_v34_adds_only_the_keep_ready_job():
+    parent=INVENTORY.with_name('destination-path-inventory-v33-release-swap-log.json')
+    before=json.loads(parent.read_bytes());current=json.loads(INVENTORY.read_bytes())
+    assert current['parent_inventory_sha256']==hashlib.sha256(parent.read_bytes()).hexdigest()
+    assert current['added_audited_paths']==['keep_ready.py']
+    assert {x['path'] for x in current['reviewed_source_changes']}=={'app.py','catbox.py','config.py','db.py','keep_ready.py','metrics_prom.py','settings.py','torbox.py'}
     # Lines move; no sink is added, removed or changed.
     strip=lambda calls:[(x['path'],x['function'],x['call']) for x in calls]
     assert strip(current['static_sink_calls'])==strip(before['static_sink_calls'])
