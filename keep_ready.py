@@ -8,12 +8,12 @@ somebody watched.
 Rules, all enforced here:
 - off unless KEEP_READY_ENABLED is set; turned off, the Catbox clean-up releases
   the titles again
-- at most MAX_TITLES titles, at most MAX_ADDS_PER_HOUR adds an hour, a title at
-  most once in RETRY_HOURS
+- at most MAX_TITLES titles, at most MAX_CALLS_PER_HOUR add calls an hour whatever
+  their answer, a title at most once in RETRY_HOURS
 - only the release the title already has, and only when TorBox holds it: nothing
   is searched, nothing is downloaded
-- never deletes or claims a torrent that was in the account already; what this
-  job added counts towards the limit until it has left the account
+- deletes nothing, and never claims a torrent that was in the account already;
+  what this job added counts towards the limit until TorBox says it is gone
 - an answer it does not understand means "add nothing"
 - the table and the logs hold tokens and counts, no titles
 """
@@ -41,11 +41,11 @@ log = logging.getLogger(__name__)
 
 REASON = "keep-ready"
 MAX_TITLES = 200
-MAX_ADDS_PER_HOUR = 10
-MAX_ADDS_PER_RUN = 5
+MAX_CALLS_PER_HOUR = 10
+MAX_CALLS_PER_RUN = 5
 WINDOW_DAYS = 120
 RETRY_HOURS = 24
-# This many failed adds within RETRY_HOURS stop all adds for that long.
+# This many failed calls within RETRY_HOURS stop all calls for that long.
 MAX_ERRORS = 2
 INTERVAL_MINUTES = 30
 
@@ -229,13 +229,13 @@ def _read_account() -> _Account:
     ids: set[int] = set()
     size = 0
     pages = int(os.environ.get("SPORE_MYLIST_MAX_PAGES", "500") or "500")
-    for torrent in torbox.iter_torrents(max_pages=pages):
+    for torrent in torbox.iter_torrents(max_pages=pages, complete=True):
         info_hash = (torrent.get("hash") or "").lower()
         ready[info_hash] = ready.get(info_hash, False) or bool(torbox._is_ready(torrent))
         ids.add(torrent.get("id"))
         size += int(torrent.get("size") or 0)
     if not ids:
-        # Also the answer to a refused key, so it proves nothing.
+        # Mycelium's own titles live here; an empty list is not credible.
         raise _SourceError("TorBox returned an empty account")
     return _Account(ready, ids, size / 1024 ** 3)
 
@@ -254,63 +254,79 @@ def _refusal(item: dict | None, wish: Wish) -> str | None:
     return None
 
 
-def _add(wish: Wish, account: _Account) -> str:
-    """Add one title and claim it. Returns "added" or a refusal reason; raises
-    _Stop when the account should be left alone."""
+def _held(account: _Account) -> int:
+    """How many torrents this job added are still in the account."""
+    held = 0
+    for torbox_id in db.get_keep_ready_torrents():
+        if torbox_id not in account.ids and torbox.torrent_is_gone(torbox_id):
+            db.forget_keep_ready_torrent(torbox_id)
+        else:
+            held += 1
+    return held
+
+
+def _add(wish: Wish, account: _Account, stale_id: int | None) -> str:
+    """Make one add call and claim the torrent. Returns "added" or a refusal
+    reason; raises _Stop when the account should be left alone."""
+    call = db.start_keep_ready_call(wish.token)
+    try:
+        added = torbox.add_magnet(
+            f"magnet:?xt=urn:btih:{wish.info_hash}", reason=REASON, only_cached=True)
+    except torbox.RateLimited:
+        db.finish_keep_ready_call(call, "rate_limited")
+        raise _Stop("rate_limited") from None
+    except torbox.AddRefused as exc:
+        if exc.code == "DUPLICATE_ITEM":
+            # Somebody added it since the listing. It stays theirs.
+            db.finish_keep_ready_call(call, "already_present")
+            return "already_present"
+        if exc.code == "DOWNLOAD_NOT_CACHED":
+            db.finish_keep_ready_call(call, "not_held_by_torbox")
+            return "not_held_by_torbox"
+        db.finish_keep_ready_call(call, "error")
+        raise _Stop(f"refused_{exc.code or 'unknown'}".lower()) from None
+    except Exception as exc:
+        db.finish_keep_ready_call(call, "error")
+        raise _Stop(f"failed_{type(exc).__name__}".lower()) from None
+    torbox_id = added.get("id") or added.get("torrent_id")
+    if not isinstance(torbox_id, int):
+        db.finish_keep_ready_call(call, "error")
+        raise _Stop("no_id_in_answer")
+    if torbox_id in account.ids:
+        # TorBox handed out a torrent that was there before this run.
+        db.finish_keep_ready_call(call, "already_present")
+        return "already_present"
+    db.finish_keep_ready_call(call, "added", torbox_id)
+    if db.claim_virtual_torbox_id(wish.token, wish.info_hash, torbox_id, stale_id):
+        return "added"
+    # The title moved on while TorBox answered, and its new torrent has no owner.
+    # It counts towards the limit. Deleting it could take it from somebody who
+    # found it in the meantime.
+    return "changed"
+
+
+def _add_locked(wish: Wish, account: _Account) -> str:
+    """Check the title once more under its release lock, then add it. A player
+    on the same title waits for the same lock."""
     with catbox._token_lock(wish.token):
         item = db.get_virtual_item(wish.token)
         reason = _refusal(item, wish)
         if reason:
             return reason
-        if item.get("torbox_id") is not None and item["torbox_id"] not in account.ids:
-            stale_id = item["torbox_id"]  # gone from the account
-        elif item.get("torbox_id") is not None:
+        known = item.get("torbox_id")
+        if known is not None and (known in account.ids or not torbox.torrent_is_gone(known)):
             return "changed"
-        else:
-            stale_id = None
-        # Written before the call: whatever happens to this process, the title
-        # is not tried again today.
-        db.set_keep_ready_state(wish.token, "trying", attempt=True)
-        try:
-            added = torbox.add_magnet(
-                f"magnet:?xt=urn:btih:{wish.info_hash}", reason=REASON, only_cached=True)
-        except torbox.RateLimited:
-            db.set_keep_ready_state(wish.token, "waiting", clear_attempt=True)
-            raise _Stop("rate_limited") from None
-        except torbox.AddRefused as exc:
-            if exc.code == "DUPLICATE_ITEM":
-                # Somebody added it since the listing. It stays theirs.
-                db.set_keep_ready_state(wish.token, "present")
-                return "already_present"
-            if exc.code == "DOWNLOAD_NOT_CACHED":
-                db.set_keep_ready_state(wish.token, "not_held")
-                return "not_held_by_torbox"
-            db.set_keep_ready_state(wish.token, "error")
-            raise _Stop(f"refused_{exc.code or 'unknown'}".lower()) from None
-        except Exception as exc:
-            db.set_keep_ready_state(wish.token, "error")
-            raise _Stop(f"failed_{type(exc).__name__}".lower()) from None
-        torbox_id = added.get("id") or added.get("torrent_id")
-        if not torbox_id:
-            db.set_keep_ready_state(wish.token, "error")
-            raise _Stop("no_id_in_answer")
-        if not db.claim_keep_ready(wish.token, wish.info_hash, int(torbox_id), stale_id):
-            # The title moved to another release while TorBox answered. This
-            # torrent is ours and was not there before. An episode of the same
-            # pack may have picked it up in this moment; then it stays.
-            if not db.torbox_id_in_use(int(torbox_id)):
-                torbox.delete_torrent(int(torbox_id))
-            db.set_keep_ready_state(wish.token, "changed")
-            return "changed"
-        return "added"
+        return _add(wish, account, stale_id=known)
 
 
 def _fill(wishes: list[Wish], refused: Counter) -> dict:
     """Add what is missing, within the limits."""
     account = _read_account()
-    held = db.sync_keep_ready_held(account.ids)
+    held = _held(account)
     result = {"ready": 0, "waiting": 0, "added": 0, "held": held, "stopped": ""}
-    rows = db.get_keep_ready_rows(RETRY_HOURS)
+    calls = db.get_keep_ready_calls(RETRY_HOURS)
+    # A rate limit says nothing about the title itself.
+    tried = {call["token"] for call in calls if call["result"] != "rate_limited"}
     missing: list[Wish] = []
     seen: set[str] = set()
     for wish in wishes:
@@ -318,7 +334,7 @@ def _fill(wishes: list[Wish], refused: Counter) -> dict:
             result["ready" if account.ready[wish.info_hash] else "waiting"] += 1
             continue
         reason = _refusal(db.get_virtual_item(wish.token), wish)
-        if not reason and rows.get(wish.token, {}).get("recent"):
+        if not reason and wish.token in tried:
             reason = "tried_today"
         if reason:
             refused[reason] += 1
@@ -329,9 +345,9 @@ def _fill(wishes: list[Wish], refused: Counter) -> dict:
     if not missing:
         return result
 
-    errors = sum(1 for row in rows.values() if row["state"] in ("error", "trying") and row["recent"])
-    used = torbox.createtorrent_usage(3600)["by_reason"].get(REASON, 0)
-    room = min(MAX_ADDS_PER_RUN, MAX_ADDS_PER_HOUR - used, MAX_TITLES - held)
+    errors = sum(1 for call in calls if call["result"] in ("error", "no_answer"))
+    room = min(MAX_CALLS_PER_RUN, MAX_CALLS_PER_HOUR - len(db.get_keep_ready_calls(1)),
+               MAX_TITLES - held)
     if errors >= MAX_ERRORS:
         result["stopped"] = "paused_after_errors"
     elif (len(account.ids) >= config.QUOTA_WARN_TORRENT_COUNT
@@ -348,22 +364,24 @@ def _fill(wishes: list[Wish], refused: Counter) -> dict:
         if wish.info_hash not in cached:
             refused["not_held_by_torbox"] += 1
             continue
-        if result["stopped"] or result["added"] >= room:
+        if result["stopped"] or room <= 0:
             result["waiting"] += 1
             continue
         if playback_guard.active():
             result["stopped"] = "playback"
             result["waiting"] += 1
             continue
+        room -= 1  # for the call, whatever the answer
         try:
-            outcome = _add(wish, account)
+            outcome = _add_locked(wish, account)
         except _Stop as stop:
             result["stopped"] = str(stop)
             result["waiting"] += 1
             continue
+        finally:
+            result["held"] = len(db.get_keep_ready_torrents())
         if outcome == "added":
             result["added"] += 1
-            result["held"] += 1
         else:
             refused[outcome] += 1
     return result

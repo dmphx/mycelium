@@ -205,11 +205,15 @@ CREATE TABLE IF NOT EXISTS keep_ready (
     token         TEXT PRIMARY KEY,
     info_hash     TEXT NOT NULL,
     reason        TEXT NOT NULL,
-    listed        INTEGER NOT NULL DEFAULT 1,
-    listed_at     TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%S', 'now')),
-    state         TEXT NOT NULL DEFAULT 'listed',
-    torbox_id     INTEGER,
-    last_add_at   TEXT
+    listed_at     TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%S', 'now'))
+);
+
+CREATE TABLE IF NOT EXISTS keep_ready_calls (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    token         TEXT NOT NULL,
+    called_at     TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%S', 'now')),
+    result        TEXT NOT NULL DEFAULT 'no_answer',
+    torbox_id     INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS failed_hashes (
@@ -2764,22 +2768,13 @@ def get_started_plex_items(cutoff: int) -> list[dict]:
 
 def save_keep_ready_list(rows: list[tuple[str, str, str]]) -> None:
     """Replace the keep-ready list with (token, info_hash, reason) rows, all or
-    nothing. What was tried or added stays known after a title leaves."""
+    nothing."""
     conn = _thread_conn()
     conn.execute("BEGIN IMMEDIATE")
     try:
-        conn.execute("UPDATE keep_ready SET listed=0")
+        conn.execute("DELETE FROM keep_ready")
         conn.executemany(
-            """INSERT INTO keep_ready (token, info_hash, reason) VALUES (?, ?, ?)
-               ON CONFLICT(token) DO UPDATE SET
-                   info_hash=excluded.info_hash, reason=excluded.reason, listed=1,
-                   listed_at=strftime('%Y-%m-%d %H:%M:%S','now')""",
-            rows,
-        )
-        conn.execute(
-            """DELETE FROM keep_ready
-                WHERE listed=0 AND torbox_id IS NULL
-                  AND (last_add_at IS NULL OR last_add_at < datetime('now', '-7 days'))""")
+            "INSERT INTO keep_ready (token, info_hash, reason) VALUES (?, ?, ?)", rows)
         conn.execute("COMMIT")
     except BaseException:
         conn.execute("ROLLBACK")
@@ -2790,78 +2785,63 @@ def get_keep_ready_hashes(max_age_hours: int) -> set[str]:
     """Hashes on the keep-ready list, if it was renewed recently enough."""
     with _connect() as conn:
         rows = conn.execute(
-            "SELECT info_hash FROM keep_ready WHERE listed=1 AND listed_at > datetime('now', ?)",
+            "SELECT info_hash FROM keep_ready WHERE listed_at > datetime('now', ?)",
             (f"-{int(max_age_hours)} hours",),
         ).fetchall()
     return {r["info_hash"] for r in rows}
 
 
-def get_keep_ready_rows(retry_hours: int) -> dict[str, dict]:
-    """All keep-ready rows by token; `recent` tells whether the last add is
-    younger than retry_hours."""
+def start_keep_ready_call(token: str) -> int:
+    """Record a call to TorBox before it is made, so that one without an answer
+    counts as well. Returns its ID for finish_keep_ready_call."""
+    with _connect() as conn:
+        conn.execute("DELETE FROM keep_ready_calls WHERE torbox_id IS NULL"
+                     " AND called_at < datetime('now', '-7 days')")
+        return conn.execute("INSERT INTO keep_ready_calls (token) VALUES (?)", (token,)).lastrowid
+
+
+def finish_keep_ready_call(call_id: int, result: str, torbox_id: int | None = None) -> None:
+    """Record how a call ended; torbox_id only for a torrent this call added."""
+    with _connect() as conn:
+        conn.execute("UPDATE keep_ready_calls SET result=?, torbox_id=? WHERE id=?",
+                     (result, torbox_id, call_id))
+
+
+def get_keep_ready_calls(hours: int) -> list[dict]:
+    """The calls of the last hours: token, result."""
     with _connect() as conn:
         rows = conn.execute(
-            """SELECT *, COALESCE(last_add_at > datetime('now', ?), 0) AS recent
-                 FROM keep_ready""",
-            (f"-{int(retry_hours)} hours",),
+            "SELECT token, result FROM keep_ready_calls WHERE called_at > datetime('now', ?)",
+            (f"-{int(hours)} hours",),
         ).fetchall()
-    return {r["token"]: dict(r) for r in rows}
+    return [dict(r) for r in rows]
 
 
-def set_keep_ready_state(token: str, state: str, attempt: bool = False,
-                         clear_attempt: bool = False) -> None:
+def get_keep_ready_torrents() -> set[int]:
+    """TorBox IDs the keep-ready job added and that are not known to be gone.
+
+    Kept per call, not per title: a title that moved to another release no
+    longer points to its old torrent, which still takes up room."""
     with _connect() as conn:
-        conn.execute(
-            """UPDATE keep_ready
-                  SET state=?,
-                      last_add_at=CASE WHEN ? THEN strftime('%Y-%m-%d %H:%M:%S','now')
-                                       WHEN ? THEN NULL ELSE last_add_at END
-                WHERE token=?""",
-            (state, int(attempt), int(clear_attempt), token),
-        )
+        return {r["torbox_id"] for r in conn.execute(
+            "SELECT DISTINCT torbox_id FROM keep_ready_calls WHERE torbox_id IS NOT NULL")}
 
 
-def claim_keep_ready(token: str, info_hash: str, torbox_id: int,
-                     stale_id: int | None) -> bool:
-    """Give the item the torrent that was just added for it. False, and nothing
+def forget_keep_ready_torrent(torbox_id: int) -> None:
+    with _connect() as conn:
+        conn.execute("UPDATE keep_ready_calls SET torbox_id=NULL WHERE torbox_id=?", (torbox_id,))
+
+
+def claim_virtual_torbox_id(token: str, info_hash: str, torbox_id: int,
+                            stale_id: int | None) -> bool:
+    """Give an item the torrent that was just added for it. False, and nothing
     changed, when the item moved to another release or torrent meanwhile."""
-    conn = _thread_conn()
-    conn.execute("BEGIN IMMEDIATE")
-    try:
-        changed = conn.execute(
+    with _connect() as conn:
+        return conn.execute(
             """UPDATE virtual_items SET torbox_id=?
                 WHERE token=? AND lower(info_hash)=? AND torbox_id IS ?""",
             (torbox_id, token, info_hash.lower(), stale_id),
-        ).rowcount
-        if changed:
-            conn.execute("UPDATE keep_ready SET state='added', torbox_id=? WHERE token=?",
-                         (torbox_id, token))
-        conn.execute("COMMIT")
-    except BaseException:
-        conn.execute("ROLLBACK")
-        raise
-    return changed == 1
-
-
-def torbox_id_in_use(torbox_id: int) -> bool:
-    with _connect() as conn:
-        return conn.execute("SELECT 1 FROM virtual_items WHERE torbox_id=? LIMIT 1",
-                            (torbox_id,)).fetchone() is not None
-
-
-def sync_keep_ready_held(account_ids: set[int]) -> int:
-    """Forget the added torrents that left the account; return how many are left.
-
-    Counted against the account, not against virtual_items: a title that moved
-    to another release no longer points to its old torrent, which still takes
-    up room."""
-    conn = _thread_conn()
-    rows = conn.execute(
-        "SELECT DISTINCT torbox_id FROM keep_ready WHERE torbox_id IS NOT NULL").fetchall()
-    gone = [r["torbox_id"] for r in rows if r["torbox_id"] not in account_ids]
-    conn.executemany("UPDATE keep_ready SET torbox_id=NULL WHERE torbox_id=?",
-                     [(torbox_id,) for torbox_id in gone])
-    return len(rows) - len(gone)
+        ).rowcount == 1
 
 
 def delete_virtual_item(token: str) -> None:

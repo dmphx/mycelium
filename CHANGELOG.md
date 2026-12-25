@@ -9,10 +9,10 @@ All notable changes to Mycelium are documented in this file.
 - `KEEP_READY_ENABLED` (off by default) keeps the titles people are likely to
   play next in TorBox, so that players which open the file directly find a real
   file: what somebody started and did not finish, and the next episode of what
-  somebody watched in the last 120 days. At most 200 titles and 10 adds an hour,
+  somebody watched in the last 120 days. At most 200 titles and 10 add calls an hour,
   only the release a title already has and only when TorBox holds it. It stops
-  at the first refusal by TorBox, never claims or deletes what was in the
-  account before, and waits while somebody watches. Turned off, the Catbox
+  at the first refusal by TorBox, never claims what was in the account before
+  and deletes nothing itself, and waits while somebody watches. Turned off, the Catbox
   clean-up releases the titles again. `mycelium_keep_ready_*` metrics count
   listed, ready, added, held and refused titles
 

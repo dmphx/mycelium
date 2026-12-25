@@ -50,6 +50,8 @@ class World:
         self.plex_status = {}    # path prefix -> status
         self.playing = False
         self.next_id = 100
+        self.pages = None        # override: callable(offset, page) -> _Resp
+        self.lookups = []        # single torrents asked for by id
 
     # library ---------------------------------------------------------------
     def item(self, name, hash_no=None, show=None, season=None, episode=None, cached=True, **extra):
@@ -123,13 +125,23 @@ class World:
         return _Resp(content=ET.tostring(root))
 
     # TorBox ----------------------------------------------------------------
+    @staticmethod
+    def no_item():
+        return _Resp(404, {"success": True, "error": "ITEM_NOT_FOUND", "data": None})
+
     def get(self, url, params=None, **_kwargs):
         if url.endswith("/torrents/mylist"):
             data = [{"id": i, "hash": h, "download_state": "cached", "download_finished": True,
                      "size": self.sizes.get(i, 1)} for i, h in self.account.items()]
+            assert params["bypass_cache"] == "true"
             if "id" in params:
-                return _Resp(payload={"data": next((t for t in data if t["id"] == params["id"]), None)})
-            return _Resp(payload={"data": data[params["offset"]:params["offset"] + params["limit"]]})
+                self.lookups.append(params["id"])
+                found = next((t for t in data if t["id"] == params["id"]), None)
+                return _Resp(payload={"success": True, "data": found}) if found else self.no_item()
+            page = data[params["offset"]:params["offset"] + params["limit"]]
+            if self.pages:
+                return self.pages(params["offset"], page)
+            return _Resp(payload={"success": True, "data": page})
         if url.endswith("/torrents/checkcached"):
             return _Resp(payload={"success": True, "data": {
                 h: {} for h in params["hash"].split(",") if h in self.cached}})
@@ -163,16 +175,14 @@ class World:
     def listed(self):
         with self.db._connect() as conn:
             return {r["token"]: r["reason"] for r in
-                    conn.execute("SELECT * FROM keep_ready WHERE listed=1")}
+                    conn.execute("SELECT * FROM keep_ready")}
 
-    def forget_last_adds(self, hours=2):
-        """Let time pass for the hourly ledger."""
+    def later(self, hours):
+        """Let time pass for the calls made so far."""
         self.torbox._CREATETORRENT_LOG.clear()
-
-    def next_day(self):
-        self.forget_last_adds()
         with self.db._connect() as conn:
-            conn.execute("UPDATE keep_ready SET last_add_at=datetime(last_add_at, '-25 hours')")
+            conn.execute("UPDATE keep_ready_calls SET called_at=datetime(called_at, ?)",
+                         (f"-{hours} hours",))
 
 
 @pytest.fixture
@@ -302,7 +312,7 @@ def test_newest_started_titles_come_first_and_the_list_is_capped(world, monkeypa
 
 def test_real_limits():
     source = open(importlib.import_module("config").__file__.replace("config.py", "keep_ready.py")).read()
-    assert "\nMAX_TITLES = 200\n" in source and "\nMAX_ADDS_PER_HOUR = 10\n" in source
+    assert "\nMAX_TITLES = 200\n" in source and "\nMAX_CALLS_PER_HOUR = 10\n" in source
 
 
 @pytest.mark.parametrize("path", ["/status/sessions/history/all", "/library/onDeck", "/library/metadata/"])
@@ -354,9 +364,9 @@ def test_ten_an_hour_and_the_rest_later(world):
     for _ in range(4):
         per_run.append(world.kr.run_once()["added"])
     assert per_run == [5, 5, 0, 0]
-    world.forget_last_adds()
+    world.later(1)
     assert [world.kr.run_once()["added"] for _ in range(3)] == [5, 5, 0]
-    world.forget_last_adds()
+    world.later(1)
     assert world.kr.run_once()["added"] == 3
     assert len(world.adds) == len(set(world.adds)) == 23
 
@@ -367,7 +377,6 @@ def test_the_hourly_limit_survives_a_restart(world):
         world.opened(world.item(f"m{n}"), days_ago=n + 1)
     world.kr.run_once(), world.kr.run_once()
     world.torbox._CREATETORRENT_LOG.clear()
-    world.torbox._CREATETORRENT_LOADED = False
     assert world.kr.run_once()["stopped"] == "own_limit"
     assert len(world.adds) == 10
 
@@ -379,7 +388,7 @@ def test_playback_keeps_its_share_of_the_hourly_budget(world):
     world.opened(world.item("m"))
     result = world.kr.run_once()
     assert result["stopped"] == "rate_limited" and world.adds == []
-    world.forget_last_adds()
+    world.torbox._CREATETORRENT_LOG.clear()
     assert world.kr.run_once()["added"] == 1  # not held against the title
 
 
@@ -407,7 +416,7 @@ def test_a_torrent_left_behind_by_a_release_swap_still_counts(world, monkeypatch
         conn.execute("UPDATE virtual_items SET info_hash=?, torbox_id=NULL WHERE token=?",
                      ("e" * 40, token))
     world.cached.add("e" * 40)
-    world.next_day()
+    world.later(25)
     result = world.kr.run_once()
     assert result["held"] == 1 and result["stopped"] == "own_limit"
     assert len(world.adds) == 1
@@ -436,7 +445,7 @@ def test_a_refusal_by_torbox_ends_the_run_and_two_pause_it(world, code, status):
     world.add_answer = None
     assert world.kr.run_once()["stopped"] == "paused_after_errors"
     assert len(world.adds) == 2
-    world.next_day()
+    world.later(25)
     assert world.kr.run_once()["added"] == 4
 
 
@@ -493,11 +502,109 @@ def test_added_by_a_person_since_the_listing_is_not_claimed(world, status):
     assert world.deletes == [] and 7 in world.account
 
 
+def test_a_success_for_a_torrent_that_was_there_before_is_not_claimed(world):
+    token = world.item("m")
+    world.opened(token)
+    world.add_answer = lambda _hash: _Resp(payload={"success": True, "data": {"torrent_id": 1}})
+    result = world.kr.run_once()
+    assert result["added"] == 0 and result["held"] == 0
+    assert result["refused"] == {"already_present": 1} and world.torbox_id(token) is None
+
+
 def test_an_empty_account_is_not_believed(world):
     world.account.clear()
     world.opened(world.item("m"))
     assert world.kr.run_once()["status"] == "no_account"
     assert world.adds == []
+
+
+def _big_account(world, size=2500):
+    world.next_id = 5000
+    world.account = {n: f"{n + 10 ** 6:040x}" for n in range(1, size + 1)}
+
+
+@pytest.mark.parametrize("answer", [
+    lambda offset, page: _Resp(403, {"success": False, "error": "AUTH_ERROR"}),
+    lambda offset, page: _Resp(200, {"success": False, "error": "DATABASE_ERROR", "data": None}),
+    lambda offset, page: _Resp(200, {"success": True, "data": None}),
+    lambda offset, page: _Resp(200, {"data": []}),
+    lambda offset, page: _Resp(429),
+    lambda offset, page: _Resp(500),
+    lambda offset, page: _Resp(404, {"success": False, "error": "ENDPOINT_NOT_FOUND"}),
+    # The same page again: the list moved while it was read.
+    lambda offset, page: _Resp(200, {"success": True, "data": [{"id": 1, "hash": "x"}]}),
+])
+def test_an_account_listing_that_ends_early_adds_nothing(world, answer):
+    _big_account(world)
+    held = world.item("held")
+    world.opened(held, days_ago=2)
+    world.kr.run_once()
+    assert len(world.adds) == 1
+    world.opened(world.item("m"))
+    world.pages = lambda offset, page: (answer(offset, page) if offset >= 1000 else
+                                        _Resp(200, {"success": True, "data": page}))
+    assert world.kr.run_once()["status"] == "no_account"
+    assert len(world.adds) == 1
+    assert len(world.db.get_keep_ready_torrents()) == 1
+
+
+def test_an_account_with_more_pages_than_allowed_adds_nothing(world, monkeypatch):
+    _big_account(world)
+    world.opened(world.item("m"))
+    monkeypatch.setenv("SPORE_MYLIST_MAX_PAGES", "2")
+    assert world.kr.run_once()["status"] == "no_account" and world.adds == []
+    monkeypatch.setenv("SPORE_MYLIST_MAX_PAGES", "3")
+    assert world.kr.run_once()["added"] == 1
+
+
+def test_an_account_that_ends_on_a_full_page_is_complete(world):
+    _big_account(world, 2000)
+    world.next_id = 5000
+    world.opened(world.item("m"))
+    world.pages = lambda offset, page: (_Resp(200, {"success": True, "data": page}) if page
+                                        else world.no_item())
+    assert world.kr.run_once()["added"] == 1
+
+
+def test_other_users_of_the_listing_see_no_change(world):
+    world.monkeypatch.setattr(world.torbox.requests, "get", lambda url, params, **_kw: (
+        _Resp(403) if params["offset"] or "bypass_cache" in params else
+        _Resp(200, {"data": [{"id": n} for n in range(1000)]})))
+    assert len(list(world.torbox.iter_torrents())) == 1000
+
+
+@pytest.mark.parametrize("answer,gone", [
+    (_Resp(404, {"success": True, "error": "ITEM_NOT_FOUND", "data": None}), True),
+    (_Resp(404, {"success": False, "error": "ENDPOINT_NOT_FOUND"}), False),
+    (_Resp(200, {"success": True, "data": None}), False),
+    (_Resp(429, {"success": False, "error": "RATE_LIMIT_EXCEEDED"}), False),
+    (_Resp(500, {"success": False, "error": "DATABASE_ERROR"}), False),
+    (_Resp(200, None), False),
+])
+def test_only_a_clear_answer_means_gone(world, answer, gone):
+    world.monkeypatch.setattr(world.torbox.requests, "get", lambda *a, **k: answer)
+    assert world.torbox.torrent_is_gone(5) is gone
+
+
+def test_no_answer_does_not_mean_gone(world):
+    def no_route(*_args, **_kwargs):
+        raise world.torbox.requests.ConnectionError
+
+    world.monkeypatch.setattr(world.torbox.requests, "get", no_route)
+    assert world.torbox.torrent_is_gone(7) is False
+
+
+def test_a_torrent_missing_from_the_list_counts_until_torbox_says_it_is_gone(world, monkeypatch):
+    monkeypatch.setattr(world.kr, "MAX_TITLES", 1)
+    world.opened(world.item("old"), days_ago=2)
+    world.kr.run_once()
+    world.pages = lambda offset, page: _Resp(200, {"success": True, "data": [
+        t for t in page if t["id"] == 1]})
+    world.opened(world.item("new"))
+    result = world.kr.run_once()
+    assert result["held"] == 1 and result["added"] == 0 and world.lookups == [101]
+    del world.account[101]
+    assert world.kr.run_once()["added"] == 1
 
 
 def test_nothing_happens_while_somebody_watches(world):
@@ -571,7 +678,7 @@ def test_a_stale_id_is_replaced(world):
     assert world.torbox_id(token) in world.account
 
 
-def test_a_title_that_moves_during_the_add_leaves_nothing_behind(world):
+def test_a_title_that_moves_during_the_add_is_not_claimed_and_nothing_is_deleted(world):
     token = world.item("m")
     world.opened(token)
 
@@ -584,7 +691,22 @@ def test_a_title_that_moves_during_the_add_leaves_nothing_behind(world):
     world.add_answer = swapped
     result = world.kr.run_once()
     assert result["added"] == 0 and result["refused"] == {"changed": 1}
-    assert world.deletes == [8] and world.torbox_id(token) is None
+    assert result["held"] == 1  # it counts, though no title points to it
+    assert world.deletes == [] and world.torbox_id(token) is None
+
+
+def test_a_torrent_of_a_person_survives_a_title_that_moves_during_the_add(world):
+    token = world.item("m")
+    world.opened(token)
+
+    def swapped(_hash):
+        with world.db._connect() as conn:
+            conn.execute("UPDATE virtual_items SET info_hash=? WHERE token=?", ("e" * 40, token))
+        return _Resp(payload={"success": True, "data": {"torrent_id": 1}})
+
+    world.add_answer = swapped
+    world.kr.run_once()
+    assert world.deletes == [] and 1 in world.account
 
 
 def test_a_claim_made_during_the_add_wins(world):
@@ -599,24 +721,42 @@ def test_a_claim_made_during_the_add_wins(world):
 
     world.add_answer = claimed
     assert world.kr.run_once()["added"] == 0
-    assert world.torbox_id(token) == 1 and world.deletes == [8]
+    assert world.torbox_id(token) == 1 and world.deletes == []
 
 
-def test_a_new_torrent_another_title_picked_up_is_not_deleted(world):
-    token = world.item("s1e1", hash_no=5, show="show", season=1, episode=1)
-    other = world.item("s1e2", hash_no=5, show="show", season=1, episode=2)
+def test_an_id_is_only_stale_when_torbox_says_so(world):
+    token = world.item("m", torbox_id=55)
+    world.account[55] = "5" * 40
+    world.opened(token)
+    world.pages = lambda offset, page: _Resp(200, {"success": True, "data": page[:1]})
+    assert world.kr.run_once()["refused"] == {"changed": 1}
+    assert world.torbox_id(token) == 55 and world.adds == []
+
+
+def test_refused_calls_use_up_the_room(world):
+    world.monkeypatch.setattr(world.torbox, "_BACKGROUND_LIMIT_MIN", 99)
+    for n in range(14):
+        world.opened(world.item(f"m{n}"), days_ago=n + 1)
+    world.add_answer = lambda _hash: _Resp(400, {"success": False, "error": "DOWNLOAD_NOT_CACHED"})
+    seen = []
+    for _ in range(3):
+        world.kr.run_once()
+        seen.append(len(world.adds))
+    assert seen == [5, 10, 10]
+
+
+def test_a_call_that_never_ended_counts(world):
+    token = world.item("m")
     world.opened(token)
 
-    def shared(info_hash):
-        with world.db._connect() as conn:
-            conn.execute("UPDATE virtual_items SET info_hash=? WHERE token=?", ("e" * 40, token))
-            conn.execute("UPDATE virtual_items SET torbox_id=8 WHERE token=?", (other,))
-        world.account[8] = info_hash
-        return _Resp(payload={"success": True, "data": {"torrent_id": 8}})
+    def killed(_hash):
+        raise KeyboardInterrupt
 
-    world.add_answer = shared
-    world.kr.run_once()
-    assert world.deletes == [] and world.torbox_id(other) == 8
+    world.add_answer = killed
+    with pytest.raises(KeyboardInterrupt):
+        world.kr.run_once()
+    world.add_answer = None
+    assert world.kr.run_once()["refused"] == {"tried_today": 1} and len(world.adds) == 1
 
 
 def test_the_add_waits_for_a_player_on_the_same_title(world):
