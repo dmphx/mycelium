@@ -51,9 +51,32 @@ def test_the_masks_from_before_still_hold():
     assert redact.redact("/x?token=abc&b=1 Bearer abcdefghij") == "/x?token=***&b=1 Bearer ***"
 
 
+@pytest.mark.parametrize("text,left", [
+    ('MediaBrowser Token="made up"', 'MediaBrowser Token="***"'),
+    ('Authorization: MediaBrowser Token="made up", Client="x"', 'Authorization: *** Token="***", Client="x"'),
+    ("{'Authorization': 'MediaBrowser Token=\"made up\"'}", "{'Authorization': 'MediaBrowser Token=\"***\"'}"),
+    (r'{"Authorization": "MediaBrowser Token=\"made up\""}', '{"Authorization": "MediaBrowser Token="***""}'),
+    ('MediaBrowser Token="made up', 'MediaBrowser Token="***"'),
+])
+def test_the_quoted_token_of_jellyfin_is_masked(text, left):
+    assert redact.redact(text) == left
+    assert redact.redact(left) == left
+
+
+@pytest.mark.parametrize("key", ["made-up-key\n", "made-up\nkey", " made-up-key\r\n"])
+def test_a_refused_jellyfin_header_does_not_show_its_key(key):
+    # requests quotes the whole value of a header it refuses.
+    with pytest.raises(requests.exceptions.InvalidHeader) as refused:
+        requests.Request("GET", "http://jellyfin.example/", headers={"Authorization": f'MediaBrowser Token="{key}"'}).prepare()
+    assert "made-up" in str(refused.value)
+    clean = redact.safe_exc(refused.value)
+    assert "made" not in clean and "key" not in clean and "***" in clean
+
+
 def test_long_text_is_quick():
     started = time.monotonic()
-    for text in ("/a" * 100_000, "://" * 60_000, " /" + "a" * 200_000, "/webhooks/" * 20_000, "/a/manifest.json" * 20_000):
+    for text in ("/a" * 100_000, "://" * 60_000, " /" + "a" * 200_000, "/webhooks/" * 20_000, "/a/manifest.json" * 20_000,
+                 'token="' * 40_000, "token=" * 40_000):
         redact.redact(text)
     assert time.monotonic() - started < 5
 

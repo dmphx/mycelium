@@ -13,6 +13,9 @@ MASK = "***"
 _PARAM_RE = re.compile(
     r"(?i)\b(token|access_token|auth_token|apikey|api_key|api-key|key|secret|password|passwd)=([^&\s'\"<>]+)"
 )
+# The quoted form in Jellyfin's Authorization header: MediaBrowser Token="...". An error text can
+# escape the quotes. The key itself never holds one, so everything up to the next quote goes.
+_QUOTED_TOKEN_RE = re.compile(r"""(?i)\b(token)=\\?"[^"]*"?""")
 # Authorization headers and bare bearer tokens.
 _BEARER_RE = re.compile(r"(?i)\b(bearer)\s+[A-Za-z0-9._~+/=-]{8,}")
 _AUTH_HEADER_RE = re.compile(r"(?i)\b(authorization)\s*[:=]\s*(?!bearer\b)[^\s,'\"]+")
@@ -42,6 +45,7 @@ def redact(text: str) -> str:
     """Return text with credential values replaced by ***."""
     if not text:
         return text
+    text = _QUOTED_TOKEN_RE.sub(lambda m: f'{m.group(1)}="{MASK}"', text)
     text = _PARAM_RE.sub(lambda m: f"{m.group(1)}={MASK}", text)
     text = _BEARER_RE.sub(lambda m: f"{m.group(1)} {MASK}", text)
     text = _AUTH_HEADER_RE.sub(lambda m: f"{m.group(1)}: {MASK}", text)
