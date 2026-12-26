@@ -1,4 +1,5 @@
 import json
+import os
 import shlex
 import shutil
 import subprocess
@@ -35,12 +36,13 @@ printf '%s\\0' "${{newargs[@]}}"
 
 
 def _run_wrapper(tmp_path: Path, args: list[str], audio_codec: str | None,
-                 video_codec: str | None = None) -> list[str]:
+                 video_codec: str | None = None, staged: str = "",
+                 name: str = "movie") -> list[str]:
     fake_transcoder = tmp_path / "fake-transcoder"
     fake_transcoder.write_text("#!/bin/bash\nprintf '%s\\0' \"$@\"\n")
     fake_transcoder.chmod(0o755)
 
-    stub = tmp_path / "movie.mkv"
+    stub = tmp_path / f"{name}.mkv"
     stub.touch()
     if audio_codec is not None:
         stub.with_suffix(".minfo").write_text(
@@ -65,10 +67,16 @@ def _run_wrapper(tmp_path: Path, args: list[str], audio_codec: str | None,
         "    unset 'newargs[$last_idx]'",
     )
 
+    analysis = tmp_path / "analysis"
+    analysis.mkdir(exist_ok=True)
+    if staged:
+        (analysis / staged).write_bytes(b"complete local copy")
+
     result = subprocess.run(
         ["bash", "-c", source, "wrapper-test", *args[: args.index("-i") + 1], str(stub), *args[args.index("-i") + 2 :]],
         check=True,
         capture_output=True,
+        env={**os.environ, "SPORE_ANALYSIS_DIR": str(analysis)},
     )
     return result.stdout.rstrip(b"\0").decode().split("\0")
 
@@ -360,3 +368,73 @@ def test_matching_or_unknown_video_codec_is_copied_as_before(tmp_path, known):
     assert ("-codec:0", "h264") in _input_options(transformed)
     after = transformed[transformed.index("-i"):]
     assert after[after.index("-codec:0") + 1] == "copy"
+
+
+MARKER_OUT = "/transcode/Transcode/Detection/3f0c"
+MARKER_JOBS = {
+    "sound": ["-codec:1", "eac3_eae", "-eae_prefix:1", "fixture_", "-i", "fixture.mkv",
+              "-filter_complex", "[0:1] aresample=async=1[0]", "-map", "[0]",
+              "-codec:0", "flac", "-f", "flac", "-map_chapters", "-1", "-t", "634.6", MARKER_OUT],
+    "sound-and-subtitles": ["-i", "fixture.mkv", "-map", "0:1", "-codec:0", "flac", "-f", "flac",
+                            "-map_chapters", "-1", MARKER_OUT,
+                            "-map", "0:2", "-f", "null", "-codec", "ass", "nullfile"],
+}
+
+
+@pytest.mark.parametrize("job", MARKER_JOBS)
+def test_marker_extraction_of_a_streamed_title_is_refused(tmp_path, job):
+    with pytest.raises(subprocess.CalledProcessError) as refused:
+        _run_wrapper(tmp_path, MARKER_JOBS[job], "eac3", "h264")
+    assert refused.value.returncode == 1
+    assert refused.value.stdout == b""  # the real transcoder never started
+    assert b"refused marker extraction" in refused.value.stderr
+
+
+def test_copy_of_another_title_is_not_used(tmp_path):
+    with pytest.raises(subprocess.CalledProcessError):
+        _run_wrapper(tmp_path, MARKER_JOBS["sound"], "eac3", "h264", staged="ffffffffabcdef00.media")
+
+
+STAGED = "12345678abcdef00.media"
+
+
+@pytest.mark.parametrize("job", MARKER_JOBS)
+def test_marker_extraction_reads_the_local_copy_and_changes_nothing_else(tmp_path, job):
+    args = MARKER_JOBS[job]
+    expected = [str(tmp_path / "analysis" / STAGED) if a == "fixture.mkv" else a for a in args]
+    assert _run_wrapper(tmp_path, args, "eac3", "h264", staged=STAGED) == expected
+
+
+@pytest.mark.parametrize("job", MARKER_JOBS)
+def test_marker_extraction_of_an_ordinary_file_is_untouched(tmp_path, job):
+    args = MARKER_JOBS[job]
+    expected = [str(tmp_path / "movie.mkv") if a == "fixture.mkv" else a for a in args]
+    assert _run_wrapper(tmp_path, args, None) == expected
+
+
+PLAYS = {
+    "dash": ["-f", "dash", "-manifest_name", "http://127.0.0.1/manifest", "dash"],
+    "dash-chunk": ["-f", "dash", "chunk-%05d"],
+    "hls": ["-f", "segment", "-segment_format", "mpegts", "media-%05d.ts"],
+    "flac-sound": ["-f", "segment", "-segment_format", "flac", "media-%05d.ts"],
+    "with-subtitles": ["-f", "dash", "chunk-%05d", "-map", "0:2", "-f", "segment", "sub-chunk-%05d"],
+    "inside-the-folder": ["-f", "dash", "/transcode/Transcode/Detection/dash"],
+    "download": ["-f", "flac", "/transcode/Transcode/Sync/Detection.flac"],
+}
+
+
+@pytest.mark.parametrize("play", PLAYS)
+@pytest.mark.parametrize("staged", ["", STAGED])
+def test_a_play_is_never_taken_for_a_marker_extraction(tmp_path, play, staged):
+    args = ["-i", "fixture.mkv", "-map", "0:0", "-codec:0", "copy", "-map", "0:1", "-codec:1", "flac",
+            "-metadata", "title=/transcode/Transcode/Detection/x", *PLAYS[play]]
+    transformed = _run_wrapper(tmp_path, args, "flac", "h264", staged=staged, name="Transcode Detection")
+    assert transformed[transformed.index("-i") + 1].endswith("/spore-stream/12345678abcdef00")
+
+
+@pytest.mark.parametrize("case", json.loads(
+    (Path(__file__).parent / "fixtures" / "plex-dash-chunk-argv.json").read_text()
+)["cases"], ids=lambda case: case["name"])
+def test_recorded_play_still_reads_the_stream(tmp_path, case):
+    transformed = _run_wrapper(tmp_path, case["argv"], "aac")
+    assert transformed[transformed.index("-i") + 1].endswith("/spore-stream/12345678abcdef00")
