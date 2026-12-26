@@ -123,7 +123,7 @@ def harness(monkeypatch):
     monkeypatch.setattr(
         app_mod.spore_readthrough,
         "read_range",
-        lambda source, start, end, size, fetcher: fetcher(start, end),
+        lambda source, start, end, size, fetcher, give_up_at=None: fetcher(start, end),
     )
     yield calls, urls
     _wait_for_builders()
@@ -217,6 +217,29 @@ def test_cold_path_429_does_not_reresolve(client, harness, monkeypatch):
     assert calls == ["materialize"]
 
 
+@pytest.mark.parametrize("warm", [True, False])
+def test_only_the_first_bytes_have_a_time_limit(client, harness, monkeypatch, warm):
+    """spore-nfs gives up after 30 s, so an answer must be on its way by then."""
+    import time
+    monkeypatch.setattr(app_mod, "_SPORE_CHUNK", 1 << 16)
+    monkeypatch.setattr(mp4_faststart, "load", lambda token: _warm_info() if warm else None)
+    app_mod._spore_cold_sizes[app_mod._spore_source_key("limittok")] = SIZE
+    monkeypatch.setattr(mp4_faststart, "serve_bytes",
+                        lambda info, url, start, end, raw_fetch=None: raw_fetch(start, end))
+    limits = []
+
+    def fake_fetch(url, start, end, give_up_at=None, **kwargs):
+        limits.append(give_up_at)
+        return b"F" * (end - start + 1)
+
+    monkeypatch.setattr(mp4_faststart, "fetch_range", fake_fetch)
+    before = time.monotonic()
+    resp = client.get("/spore-stream/limittok", headers={"Range": f"bytes=0-{SIZE - 1}"})
+    assert resp.data == b"F" * SIZE
+    assert before < limits[0] <= time.monotonic() + 25.0
+    assert limits[1:] == [None]
+
+
 def test_non_mp4_uses_shared_proxy_instead_of_cdn_redirect(client, harness, monkeypatch):
     monkeypatch.setattr(
         mp4_faststart,
@@ -262,7 +285,7 @@ def real_builder(monkeypatch, tmp_path):
     monkeypatch.setattr(app_mod.db, "load_spore_tracks",
                         lambda token: {"preferred_audio_idx": 0})
     monkeypatch.setattr(app_mod.spore_readthrough, "read_range",
-                        lambda key, start, end, size, fetch: fetch(start, end))
+                        lambda key, start, end, size, fetch, give_up_at=None: fetch(start, end))
     media = EBML + b"M" * (SIZE - len(EBML))
     state = {"url": STALE, "status": 400, "recover": False, "calls": [],
              "heads": [], "builds": 0}

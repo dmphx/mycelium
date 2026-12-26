@@ -32,6 +32,12 @@ All notable changes to Mycelium are documented in this file.
   complete local copy of the title, the extraction now reads that copy with
   Plex's own settings. Without a copy the wrapper refuses it at once, so that it
   does not download a whole file beside the people watching
+- While TorBox answered 429, a player opening a title could wait up to 400
+  seconds without a single log line, although spore-nfs drops a request after
+  30. The first bytes now get at most 25 seconds; then the caller receives 429 or
+  503 with `Retry-After`. Every wait leaves one log line, and nothing is asked
+  again after the last one. A stream that is already running waits as before,
+  also when it shares a fetch with a request that gives up: it then fetches itself
 - A title that moves to another release now leaves one log line ("Release swap")
   with its row ID and what was cleared, so the clean-up of the old release's
   metadata can be checked afterwards

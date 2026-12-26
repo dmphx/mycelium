@@ -104,3 +104,61 @@ def test_stco_overflow_raises_instead_of_wrapping():
     moov = bytearray(_wrap_to_moov(_stco([100])))
     with pytest.raises(ValueError):
         fs._rewrite_offsets(moov, delta, moov_offset)
+
+
+class _CdnReply:
+    def __init__(self, status, body=b"", after=None):
+        self.status_code = status
+        self.headers = {"X-Ratelimit-After": after} if after else {}
+        self._body = body
+
+    def iter_content(self, size):
+        yield self._body
+
+    def close(self):
+        pass
+
+
+@pytest.fixture()
+def busy_cdn(monkeypatch):
+    """A CDN that answers from a list, and a clock that only sleeping moves."""
+    state = {"now": 1000.0, "replies": [], "requests": 0, "sleeps": []}
+
+    def get(url, **kwargs):
+        state["requests"] += 1
+        return state["replies"].pop(0) if state["replies"] else _CdnReply(429, after="9.5")
+
+    def sleep(seconds):
+        state["sleeps"].append(seconds)
+        state["now"] += seconds
+
+    monkeypatch.setattr(fs.req_lib, "get", get)
+    monkeypatch.setattr(fs.time, "sleep", sleep)
+    monkeypatch.setattr(fs.time, "monotonic", lambda: state["now"])
+    return state
+
+
+def test_429_wait_ends_before_the_time_limit(busy_cdn, caplog):
+    with caplog.at_level("INFO", logger=fs.__name__), pytest.raises(fs.SporeFetchError) as busy:
+        fs.fetch_range("https://cdn.test/secret", 0, 9, rate_waits_max=40, give_up_at=1025.0)
+    assert busy.value.status == 429 and busy.value.retry_after == 10
+    assert busy.value.own_time_limit  # A reader with more time may go on.
+    assert busy_cdn["sleeps"] == [10.0, 10.0]
+    assert busy_cdn["requests"] == 3
+    waits = [r.getMessage() for r in caplog.records if "rate-limited" in r.getMessage()]
+    assert len(waits) == 2
+    assert "secret" not in caplog.text
+
+
+def test_429_without_a_limit_keeps_waiting(busy_cdn):
+    busy_cdn["replies"] = [_CdnReply(429, after="9.5")] * 30 + [_CdnReply(206, b"0123456789")]
+    assert fs.fetch_range("https://cdn.test/x", 0, 9, rate_waits_max=40) == b"0123456789"
+    assert busy_cdn["sleeps"] == [10.0] * 30
+
+
+def test_429_after_the_last_wait_sends_no_further_request(busy_cdn):
+    with pytest.raises(fs.SporeFetchError) as busy:
+        fs.fetch_range("https://cdn.test/x", 0, 9, rate_waits_max=3)
+    assert not busy.value.own_time_limit
+    assert busy_cdn["requests"] == 4
+    assert len(busy_cdn["sleeps"]) == 3

@@ -728,6 +728,7 @@ def test_actual_http_fsh_aba_never_persists_intermediate_header_size(world, monk
               _spore_cold_sizes=cachetools.TTLCache(maxsize=10000, ttl=60),
               _spore_probing={'fsh-key'}, _spore_probe_owners={},
               _spore_build_failed=cachetools.TTLCache(maxsize=10000, ttl=30),
+                  _SPORE_FIRST_BYTES_SEC=25.0, _SPORE_FIRST_BYTES_MIN_SEC=5.0,
               _SPORE_CHUNK=16 << 20, spore_readthrough=spore_readthrough,
               log=logging.getLogger('actual-fsh-aba'))
     exec(compile(ast.Module(body=funcs, type_ignores=[]), 'actual-HTTP-route', 'exec'), ns)

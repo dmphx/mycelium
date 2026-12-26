@@ -54,6 +54,9 @@ class SporeFetchError(Exception):
         super().__init__(message)
         self.status = status
         self.retry_after = retry_after
+        # True when only the caller's give_up_at ended the waiting. A reader with
+        # more time may then go on (spore_readthrough).
+        self.own_time_limit = False
 
 
 # No real media object is this small. A HEAD that reports fewer bytes measured
@@ -279,7 +282,8 @@ def _find_box_in(data: bytes, typ: bytes) -> int:
 # ── Fetch + cache ─────────────────────────────────────────────────────────────
 
 def _get(url: str, start: int, end: int, tries: int = 4,
-         rate_waits_max: int | None = None, bounded_waits: bool = False) -> bytes:
+         rate_waits_max: int | None = None, bounded_waits: bool = False,
+         give_up_at: float | None = None) -> bytes:
     """Fetch CDN bytes [start, end] inclusive, *validated*.
 
     The naive version returned whatever the CDN sent — including a 500 error
@@ -294,6 +298,9 @@ def _get(url: str, start: int, end: int, tries: int = 4,
       * on a short read / mid-range connection drop, re-requests the remaining
         tail instead of returning a truncated buffer;
       * retries transient CDN failures (timeouts, 5xx, 429) with backoff.
+
+    give_up_at is a time.monotonic() value. A 429 wait that would end after it
+    is not started; the caller gets the 429 at once and can answer in time.
 
     Returns exactly (end-start+1) bytes, or fewer only at genuine end-of-file
     (HTTP 416). Raises SporeFetchError if the range cannot be satisfied.
@@ -343,12 +350,18 @@ def _get(url: str, start: int, end: int, tries: int = 4,
                         pass
                 wait = min(max(wait, 0.5), _RATE_LIMIT_WAIT_CAP)
                 rate_waits += 1
-                if rate_waits > rw_max:
-                    raise SporeFetchError(
+                out_of_time = (give_up_at is not None
+                               and time.monotonic() + wait > give_up_at)
+                if rate_waits > rw_max or out_of_time:
+                    error = SporeFetchError(
                         "CDN rate-limited (429), gave up after waiting",
                         status=429,
                         retry_after=max(1, int(wait)),
                     )
+                    error.own_time_limit = out_of_time
+                    raise error
+                log.info("CDN rate-limited (429) at offset %d: wait %d of %d, %.1fs",
+                         want_start, rate_waits, rw_max, wait)
                 if bounded_waits:
                     # Live request thread: only park on the wait if a permit is
                     # free, else give up now so we never pin the last few
@@ -394,8 +407,9 @@ def _get(url: str, start: int, end: int, tries: int = 4,
         except SporeFetchError as exc:
             # A client error repeats on the same URL. Retrying it only delays
             # the caller's fresh-link recovery (and the build's 5 s warm window).
+            # A 429 ends up here only after its waits are used up.
             if (exc.status is not None and 400 <= exc.status < 500
-                    and exc.status not in (408, 429)):
+                    and exc.status != 408):
                 raise
             attempts += 1
             if attempts >= tries:

@@ -1972,6 +1972,14 @@ def _cdn_url_alive(cdn_url: str) -> bool:
 # old 2 MiB while staying well within mycelium's memory budget.
 _SPORE_CHUNK = 16 << 20
 
+# spore-nfs drops a request that has no answer after 30 s, and a player that
+# opens a file sees nothing at all until then. So the first bytes wait for a
+# busy CDN only this long from the start of the request (at least the shorter
+# time when the link itself took long), then the caller gets 429 or 503 with
+# Retry-After. Later bytes of a running stream keep waiting patiently.
+_SPORE_FIRST_BYTES_SEC = 25.0
+_SPORE_FIRST_BYTES_MIN_SEC = 5.0
+
 
 _spore_tree_cache = {"snapshot": None}
 _spore_tree_lock = threading.Lock()
@@ -2230,16 +2238,22 @@ def spore_stream_proxy(token: str):
     except ValueError:
         abort(502)  # A new request must resolve and bind the new release.
 
+    first_bytes = {"give_up_at": max(started + _SPORE_FIRST_BYTES_SEC,
+                                     _t.monotonic() + _SPORE_FIRST_BYTES_MIN_SEC)}
+
     def _raw_fetch(url_ref: str, start: int, end: int, file_size: int) -> bytes:
         # Read-only serving uses immutable release keys and checks around each
         # fetch; it must not wait for the background probe's long-held lock.
         spore_metadata.require_identity(token, release_snapshot)
         cache_key = f"{source_identity}:{file_size}"
+        give_up_at = first_bytes["give_up_at"]
         def fetch_checked(s, e):
-            data = mp4_faststart.fetch_range(url_ref, s, e, rate_waits_max=40, bounded_waits=False)
+            data = mp4_faststart.fetch_range(url_ref, s, e, rate_waits_max=40, bounded_waits=False,
+                                             give_up_at=give_up_at)
             spore_metadata.require_identity(token, release_snapshot)
             return data
-        data = spore_readthrough.read_range(cache_key, start, end, file_size, fetch_checked)
+        data = spore_readthrough.read_range(cache_key, start, end, file_size, fetch_checked,
+                                            give_up_at=give_up_at)
         spore_metadata.require_identity(token, release_snapshot)
         return data
 
@@ -2317,6 +2331,8 @@ def spore_stream_proxy(token: str):
                 return _busy_response(exc)
             log.warning("spore-stream cold proxy: preflight failed token=%s: %s", token, exc)
             abort(502)
+
+        first_bytes["give_up_at"] = None
 
         def _gen_passthrough():
             yield first_data
@@ -2450,6 +2466,8 @@ def spore_stream_proxy(token: str):
             return _busy_response(exc)
         log.warning("spore-stream proxy: preflight failed token=%s: %s", token, exc)
         abort(502)
+
+    first_bytes["give_up_at"] = None
 
     def _generate():
         yield first_data
