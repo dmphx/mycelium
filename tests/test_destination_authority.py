@@ -15,10 +15,10 @@ import request_execution_plans as plans
 import request_plan_refresh as refresh
 from test_request_execution_plans import env, digest
 
-FIXTURE=Path(__file__).parent/'fixtures/destination-fence-model-v40-byte-server-removed.json'
-FIXTURE_SHA='d2b8a0157449de4b35d5a909c8f957c5304c4b4431c1c6584232dc0b348f1a26'
-INVENTORY=FIXTURE.with_name('destination-path-inventory-v40-byte-server-removed.json')
-INVENTORY_SHA='336dd2ce13a2defe66be807956d111cb061a09eb3f347c29f69a2d23cb66e6fb'
+FIXTURE=Path(__file__).parent/'fixtures/destination-fence-model-v41-jellyfin-auth-header.json'
+FIXTURE_SHA='685263a47e80b452cfa16266977ea25b48d787fcd28058d8e7a44f96a7a52992'
+INVENTORY=FIXTURE.with_name('destination-path-inventory-v41-jellyfin-auth-header.json')
+INVENTORY_SHA='3e77d7d41136c1a1c32203a984d56152848f855aa394f7d19c652c2be21f445d'
 MODEL=json.loads(FIXTURE.read_text())
 MEMBERS=[(kind,member) for kind in ('writer','reader') for member in MODEL[kind+'s']]
 
@@ -958,13 +958,28 @@ def test_v39_repins_only_the_log_masking():
 
 def test_v40_removes_only_the_unused_byte_server():
     parent=INVENTORY.with_name('destination-path-inventory-v39-log-masking.json')
-    before=json.loads(parent.read_bytes());current=json.loads(INVENTORY.read_bytes())
+    before=json.loads(parent.read_bytes());current=json.loads(INVENTORY.with_name('destination-path-inventory-v40-byte-server-removed.json').read_bytes())
     assert current['parent_inventory_sha256']==hashlib.sha256(parent.read_bytes()).hexdigest()
     assert current['added_audited_paths']==[]
     changed=set()
     assert {x['path'] for x in current['reviewed_source_changes']}==changed
     pins=lambda inventory:{x['path']:x['sha256'] for x in inventory['audited_python_files']}
     assert current['removed_audited_paths']==['spore_server.py'] and set(pins(before))-set(pins(current))==set(['spore_server.py'])
+    assert {p for p in pins(current) if pins(before).get(p)!=pins(current)[p]}==changed
+    strip=lambda calls:sorted((x['path'],x['function'],x['call']) for x in calls)
+    assert strip(current['static_sink_calls'])==strip(before['static_sink_calls'])
+    for key in ['omitted_runtime_domains','required_before_live_authority','runtime_completeness','source_search_is_completeness_proof','model_qualification_only']:
+        assert current[key]==before[key]
+
+
+def test_v41_repins_only_the_jellyfin_header():
+    parent=INVENTORY.with_name('destination-path-inventory-v40-byte-server-removed.json')
+    before=json.loads(parent.read_bytes());current=json.loads(INVENTORY.read_bytes())
+    assert current['parent_inventory_sha256']==hashlib.sha256(parent.read_bytes()).hexdigest()
+    assert current['added_audited_paths']==[]
+    changed={'app.py','continue_watching.py','health.py','jellyfin.py','media_servers.py'}
+    assert {x['path'] for x in current['reviewed_source_changes']}==changed
+    pins=lambda inventory:{x['path']:x['sha256'] for x in inventory['audited_python_files']}
     assert {p for p in pins(current) if pins(before).get(p)!=pins(current)[p]}==changed
     strip=lambda calls:sorted((x['path'],x['function'],x['call']) for x in calls)
     assert strip(current['static_sink_calls'])==strip(before['static_sink_calls'])
