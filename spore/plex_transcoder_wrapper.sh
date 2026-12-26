@@ -31,6 +31,32 @@ echo "$(date '+%H:%M:%S') WRAP EAE_ROOT=${EAE_ROOT:-(not set)}" >> "$SPORE_LOG"
 # EAC3/TrueHD audio (codecs that route through EasyAudioEncoder).
 # For AAC/AC3/other codecs we skip the poll entirely to avoid delaying startup.
 
+# ── Marker extraction jobs ─────────────────────────────────────────────────────
+# To find intros and credits Plex extracts the sound of a whole episode to a
+# FLAC file in its Transcode/Detection folder. That is no playback. Players get
+# dash, segment or hls output, never a FLAC file in that folder.
+_marker_job=0
+_past_i=0
+_flac=0
+_player_format=0
+_detection_file=0
+_prev=""
+for a in "$@"; do
+    if [ "$_past_i" = "1" ]; then
+        case "$_prev $a" in
+            "-f flac") _flac=1 ;;
+            "-f dash"|"-f hls"|"-f segment"|"-f ssegment"|"-f stream_segment") _player_format=1 ;;
+        esac
+        case "$_prev" in
+            -[a-zA-Z]*) ;;
+            *) [[ "$a" == /*/Transcode/Detection/* ]] && _detection_file=1 ;;
+        esac
+    fi
+    [ "$a" = "-i" ] && _past_i=1
+    _prev="$a"
+done
+[ "$_flac" = "1" ] && [ "$_detection_file" = "1" ] && [ "$_player_format" = "0" ] && _marker_job=1
+
 newargs=()
 found_i=0
 spore_replaced=0
@@ -44,7 +70,13 @@ for a in "$@"; do
             minfo="${a%.mkv}.minfo"
             if [ -f "$minfo" ]; then
                 tok=$(grep "^token=" "$minfo" | head -1 | cut -d= -f2)
-                if [ -n "$tok" ]; then
+                # While Mycelium's own marker job runs, a complete local copy
+                # of the title is in this folder. Read that, not the stream.
+                _copy="${SPORE_ANALYSIS_DIR:-/mnt/spore-cache/analysis}/$tok.media"
+                if [ "$_marker_job" = "1" ] && [ -n "$tok" ] && [ -f "$_copy" ] && [ -r "$_copy" ]; then
+                    echo "$(date '+%H:%M:%S') WRAP marker extraction reads the local copy" >> "$SPORE_LOG"
+                    a="$_copy"
+                elif [ -n "$tok" ]; then
                     echo "SPORE-WRAP: -i $a -> spore-stream/$tok" >&2
                     a="http://${SPORE_HOST}/spore-stream/$tok"
                     spore_replaced=1
@@ -97,6 +129,14 @@ done
 
 # Clean up temp minfo file at exit
 [ -n "$_strm_tmp_minfo" ] && trap "rm -f '$_strm_tmp_minfo'" EXIT
+
+# A marker extraction of a streamed title would download the whole file and
+# compete with the people watching. Refuse it before anything is opened.
+if [ "$_marker_job" = "1" ] && [ "$spore_replaced" = "1" ]; then
+    echo "$(date '+%H:%M:%S') WRAP refused marker extraction of a streamed title" >> "$SPORE_LOG"
+    echo "SPORE-WRAP: refused marker extraction of a streamed title" >&2
+    exit 1
+fi
 
 if [ "$spore_replaced" = "1" ]; then
     # ── Read .minfo options ────────────────────────────────────────────────────

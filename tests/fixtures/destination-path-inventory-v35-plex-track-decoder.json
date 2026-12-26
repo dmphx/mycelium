@@ -319,7 +319,7 @@
       "source_files": [
         {
           "path": "spore/plex_transcoder_wrapper.sh",
-          "sha256": "f5806de422ca1ec0aa61e6127083c65bea189c19f548630cea1435c449efb9ad"
+          "sha256": "41a66f3966ed9363d8935fd33b70895238eff19643e35841e8b306d059fc9eaa"
         }
       ],
       "runtime_authority_complete": false
@@ -1922,7 +1922,7 @@
     {
       "path": "spore/plex_transcoder_wrapper.sh",
       "old_sha256": "15e4f28be29aaf1d7aa92a45f7cafa69a9e84ad40267dfb89642f8fea09a9234",
-      "new_sha256": "f5806de422ca1ec0aa61e6127083c65bea189c19f548630cea1435c449efb9ad"
+      "new_sha256": "41a66f3966ed9363d8935fd33b70895238eff19643e35841e8b306d059fc9eaa"
     }
   ],
   "review_scope": "Decoder choice of the Plex transcoder wrapper only; it reads the same metadata file and writes nothing new. No runtime authority.",

@@ -27,6 +27,11 @@ All notable changes to Mycelium are documented in this file.
   codec Mycelium found when it probed the file, and lets Plex convert the
   picture when the player asked for H.264. The first play of a file that was
   never probed can still fail
+- Intro and credit markers failed for every streamed title: the wrapper changed
+  Plex's sound extraction as if it were a play. When Mycelium's marker job has a
+  complete local copy of the title, the extraction now reads that copy with
+  Plex's own settings. Without a copy the wrapper refuses it at once, so that it
+  does not download a whole file beside the people watching
 - A title that moves to another release now leaves one log line ("Release swap")
   with its row ID and what was cleared, so the clean-up of the old release's
   metadata can be checked afterwards
