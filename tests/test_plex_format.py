@@ -170,7 +170,7 @@ def test_a_format_the_stub_table_does_not_know_is_not_announced(monkeypatch, tmp
     monkeypatch.setattr(strm_generator, "_spore_stub_dir", lambda _path: tmp_path)
     monkeypatch.setattr(strm_generator, "update_nfo_streamdetails", lambda *_: None)
     monkeypatch.setattr(strm_generator.db, "get_virtual_item",
-                        lambda _token: {"strm_path": str(strm), "title": "Film", "quality": "2160p"})
+                        lambda _token: {"strm_path": str(strm), "title": "Film", "quality": "2160p"}, raising=False)
     assert strm_generator.update_stub_from_probe("t", [], [], video_codec=probed) is True
     assert b"V_MPEGH/ISO/HEVC" in stub.read_bytes()     # corrected or guessed: the format did change
     assert len(told) == notices
@@ -352,3 +352,138 @@ def test_off_by_default_and_the_queue_has_a_limit(plex, monkeypatch):
     assert plex_format.notice("a", None) is False and plex_format.notice("", "hevc") is False
     monkeypatch.setattr(config, "PLEX_FORMAT_NOTICE_ENABLED", False)
     assert plex_format.notice("a", "hevc") is False
+
+
+def test_playback_starting_at_last_check_prevents_call(plex, monkeypatch):
+    original = plex_format._playing
+    checks = []
+
+    def playing():
+        checks.append(1)
+        if len(checks) == 3:
+            plex.playing = ["592"]
+        return original()
+
+    monkeypatch.setattr(plex_format, "_playing", playing)
+    assert plex_format.refresh_one("t", "hevc") == "wait"
+    assert plex.sent == []
+
+
+def test_playback_starting_during_call_is_unclear_and_not_retried(plex, monkeypatch, caplog):
+    original = enrichment._plex_request
+
+    def request(method, path, **kwargs):
+        result = original(method, path, **kwargs)
+        if method == "PUT":
+            plex.playing = ["592"]
+        return result
+
+    monkeypatch.setattr(enrichment, "_plex_request", request)
+    caplog.set_level("INFO")
+    plex_format._waiting["t"] = ("hevc", plex_format.time.monotonic() + 100)
+    plex_format.pass_over_waiting()
+    assert len(plex.sent) == 1 and not plex_format._waiting
+    assert "Plex id 592: unclear" in caplog.text
+    plex_format.pass_over_waiting()
+    assert len(plex.sent) == 1
+
+
+@pytest.mark.parametrize("body", ["<Video/>", "<Video><Media videoCodec='hevc'/></Video>"])
+def test_missing_parts_after_call_are_not_success(plex, monkeypatch, body):
+    original = enrichment._candidate_node
+    monkeypatch.setattr(enrichment, "_candidate_node", lambda key: (
+        ET.fromstring(body) if plex.sent else original(key)))
+    assert plex_format.refresh_one("t", "hevc") == "still wrong"
+    assert len(plex.sent) == 1
+
+
+def test_unreadable_session_list_after_call_is_unclear(plex, monkeypatch):
+    original = plex_format._playing
+    calls = []
+
+    def playing():
+        calls.append(1)
+        if len(calls) == 4:
+            raise RuntimeError("unreadable")
+        return original()
+
+    monkeypatch.setattr(plex_format, "_playing", playing)
+    assert plex_format.refresh_one("t", "hevc") == "unclear"
+    assert len(plex.sent) == 1
+
+
+def test_playback_starting_before_success_confirmation_is_unclear(plex, monkeypatch):
+    original = plex_format._playing
+    calls = []
+
+    def playing():
+        calls.append(1)
+        if len(calls) == 5:
+            plex.playing = ["592"]
+        return original()
+
+    monkeypatch.setattr(plex_format, "_playing", playing)
+    assert plex_format.refresh_one("t", "hevc") == "unclear"
+    assert len(plex.sent) == 1
+
+
+@pytest.mark.parametrize("session", ["<Video/>", "<Video ratingKey='' />",
+                                      "<Video ratingKey='bad-id' />", "<Video ratingKey='１２' />"])
+def test_unidentifiable_active_session_prevents_call(plex, monkeypatch, session):
+    original = enrichment._plex_request
+    body = f'<MediaContainer size="1">{session}</MediaContainer>'.encode()
+
+    def request(method, path, **kwargs):
+        if path == "/status/sessions":
+            return SimpleNamespace(status_code=200, content=body, raise_for_status=lambda: None)
+        return original(method, path, **kwargs)
+
+    monkeypatch.setattr(enrichment, "_plex_request", request)
+    with pytest.raises(RuntimeError, match="unidentifiable session"):
+        plex_format.refresh_one("t", "hevc")
+    assert not plex.sent
+
+
+@pytest.mark.parametrize("session", ["<Video/>", "<Video ratingKey='' />",
+                                      "<Video ratingKey='bad-id' />", "<Video ratingKey='１２' />"])
+def test_unidentifiable_session_after_call_is_unclear(plex, monkeypatch, session):
+    original = enrichment._plex_request
+    body = f'<MediaContainer size="1">{session}</MediaContainer>'.encode()
+
+    def request(method, path, **kwargs):
+        if path == "/status/sessions" and plex.sent:
+            return SimpleNamespace(status_code=200, content=body, raise_for_status=lambda: None)
+        return original(method, path, **kwargs)
+
+    monkeypatch.setattr(enrichment, "_plex_request", request)
+    assert plex_format.refresh_one("t", "hevc") == "unclear"
+    assert len(plex.sent) == 1
+
+
+@pytest.mark.parametrize("code, shows, note", [(200, 1, ""), (200, 0, "592 hevc "), (404, 0, "")])
+def test_playback_during_the_call_decides_the_outcome_not_the_note(plex, monkeypatch, code, shows, note):
+    """The note for the enrichment job closes only when Plex is done or refused."""
+    plex.code, plex.shows, plex.heals = code, shows, False
+    original = enrichment._plex_request
+
+    def request(method, path, **kwargs):
+        result = original(method, path, **kwargs)
+        if method == "PUT":
+            plex.playing = ["592"]
+        return result
+
+    monkeypatch.setattr(enrichment, "_plex_request", request)
+    if code == 404:
+        with pytest.raises(RuntimeError, match="HTTP 404"):
+            plex_format.refresh_one("t", "hevc")
+    else:
+        assert plex_format.refresh_one("t", "hevc") == "unclear"
+    left = plex.lock.read_text()
+    assert left.startswith(note) if note else left == ""
+
+
+def test_playback_starting_at_last_check_leaves_no_note(plex, monkeypatch):
+    checks = iter([set(), set(), {"592"}])
+    monkeypatch.setattr(plex_format, "_playing", lambda: next(checks))
+    assert plex_format.refresh_one("t", "hevc") == "wait"
+    assert plex.sent == [] and plex.lock.read_text() == ""
