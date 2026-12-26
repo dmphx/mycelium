@@ -15,10 +15,10 @@ import request_execution_plans as plans
 import request_plan_refresh as refresh
 from test_request_execution_plans import env, digest
 
-FIXTURE=Path(__file__).parent/'fixtures/destination-fence-model-v38-one-jellyfin-scan.json'
-FIXTURE_SHA='a8e04eebf9a0028103a67973ec562290b48997176e695015822609ec00bb95aa'
-INVENTORY=FIXTURE.with_name('destination-path-inventory-v38-one-jellyfin-scan.json')
-INVENTORY_SHA='7df4e7cb710bb4b06279a48fa80f2ae78118a08b70a905fa926469632018c1fe'
+FIXTURE=Path(__file__).parent/'fixtures/destination-fence-model-v39-log-masking.json'
+FIXTURE_SHA='2987b809ecb61dab3c7df55396a8098287ddf8353131a00394eb0b713251bbe0'
+INVENTORY=FIXTURE.with_name('destination-path-inventory-v39-log-masking.json')
+INVENTORY_SHA='ec7a3ffeac482b2ed2f3d000a9803270f0d0d7cb1919231d91508e744aa76164'
 MODEL=json.loads(FIXTURE.read_text())
 MEMBERS=[(kind,member) for kind in ('writer','reader') for member in MODEL[kind+'s']]
 
@@ -928,10 +928,25 @@ def test_v37_adds_only_the_format_notice():
 
 def test_v38_repins_only_the_deletion_notices():
     parent=INVENTORY.with_name('destination-path-inventory-v37-plex-format-notice.json')
-    before=json.loads(parent.read_bytes());current=json.loads(INVENTORY.read_bytes())
+    before=json.loads(parent.read_bytes());current=json.loads(INVENTORY.with_name('destination-path-inventory-v38-one-jellyfin-scan.json').read_bytes())
     assert current['parent_inventory_sha256']==hashlib.sha256(parent.read_bytes()).hexdigest()
     assert current['added_audited_paths']==[]
     changed={'catbox.py','cleanup.py','config.py','jellyfin.py','media_servers.py','upgrader.py'}
+    assert {x['path'] for x in current['reviewed_source_changes']}==changed
+    pins=lambda inventory:{x['path']:x['sha256'] for x in inventory['audited_python_files']}
+    assert {p for p in pins(current) if pins(before).get(p)!=pins(current)[p]}==changed
+    strip=lambda calls:sorted((x['path'],x['function'],x['call']) for x in calls)
+    assert strip(current['static_sink_calls'])==strip(before['static_sink_calls'])
+    for key in ['omitted_runtime_domains','required_before_live_authority','runtime_completeness','source_search_is_completeness_proof','model_qualification_only']:
+        assert current[key]==before[key]
+
+
+def test_v39_repins_only_the_log_masking():
+    parent=INVENTORY.with_name('destination-path-inventory-v38-one-jellyfin-scan.json')
+    before=json.loads(parent.read_bytes());current=json.loads(INVENTORY.read_bytes())
+    assert current['parent_inventory_sha256']==hashlib.sha256(parent.read_bytes()).hexdigest()
+    assert current['added_audited_paths']==[]
+    changed={'notify.py','redact.py'}
     assert {x['path'] for x in current['reviewed_source_changes']}==changed
     pins=lambda inventory:{x['path']:x['sha256'] for x in inventory['audited_python_files']}
     assert {p for p in pins(current) if pins(before).get(p)!=pins(current)[p]}==changed
