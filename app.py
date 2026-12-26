@@ -1228,7 +1228,7 @@ def setup_test(kind: str):
             api_key = (f.get("JELLYFIN_API_KEY") or "").strip()
             if not url:
                 return jsonify(ok=False, error="URL empty")
-            hdr = {"X-Emby-Token": api_key} if api_key else {}
+            hdr = jellyfin.auth_header(api_key)
             r = __import__("requests").get(f"{url}/System/Info/Public", headers=hdr, timeout=6)
             return jsonify(ok=r.status_code < 400,
                             detail=(r.json() or {}).get("ServerName", "reachable") if r.headers.get("content-type", "").startswith("application/json") else "reachable")
@@ -3940,7 +3940,7 @@ def ui_api_jellyfin_item():
         resp = _req.get(
             f"{jurl}/Items",
             params={"AnyProviderIdEquals": f"imdb.{imdb_id}", "includeItemTypes": "Movie,Series"},
-            headers={"X-Emby-Token": jkey},
+            headers=jellyfin.auth_header(jkey),
             timeout=5,
         )
         resp.raise_for_status()
@@ -3983,7 +3983,7 @@ def ui_api_jellyfin_items():
                     "Recursive": "true",
                     "Limit": 10000,
                 },
-                headers={"X-Emby-Token": jkey},
+                headers=jellyfin.auth_header(jkey),
                 timeout=15,
             )
             resp.raise_for_status()

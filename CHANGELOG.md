@@ -62,6 +62,9 @@ All notable changes to Mycelium are documented in this file.
 - Log masking now also covers addresses that carry their credential in the path:
   bot and webhook calls and the settings part of a Stremio addon address. The
   notification test returns the masked text too
+- Jellyfin calls carry the API key in the `Authorization` header. Jellyfin 12
+  refuses the older `X-Emby-Token` header, also on a server that was upgraded;
+  Jellyfin 10.x reads both
 - `.env.example` lists the settings for Prowlarr, MediaFusion, the TorBox
   webhook secret and the start without a sign-in
 - A title that moves to another release now leaves one log line ("Release swap")

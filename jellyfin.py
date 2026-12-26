@@ -28,6 +28,12 @@ _worker_lock = threading.Lock()
 _worker_started = False
 
 
+def auth_header(key: str) -> dict:
+    """The header that carries an API key. Jellyfin 12 no longer reads X-Emby-Token
+    unless its legacy authorization is switched on again; 10.x reads both."""
+    return {"Authorization": f'MediaBrowser Token="{key}"'} if key else {}
+
+
 def _do_refresh(timeout: int = 30) -> bool:
     JELLYFIN_URL = settings.get("JELLYFIN_URL")
     JELLYFIN_API_KEY = settings.get("JELLYFIN_API_KEY")
@@ -35,9 +41,7 @@ def _do_refresh(timeout: int = 30) -> bool:
         log.warning("JELLYFIN_URL not set; skipping library refresh")
         return False
     url = f"{JELLYFIN_URL.rstrip('/')}/Library/Refresh"
-    headers = {}
-    if JELLYFIN_API_KEY:
-        headers["X-Emby-Token"] = JELLYFIN_API_KEY
+    headers = auth_header(JELLYFIN_API_KEY)
     log.info("Triggering Jellyfin library refresh: %s", url)
     try:
         resp = requests.post(url, headers=headers, timeout=timeout)
@@ -106,10 +110,7 @@ def refresh_library(timeout: int = 30) -> bool:
 
 def _jf_headers() -> dict:
     JELLYFIN_API_KEY = settings.get("JELLYFIN_API_KEY")
-    h = {"Content-Type": "application/json"}
-    if JELLYFIN_API_KEY:
-        h["X-Emby-Token"] = JELLYFIN_API_KEY
-    return h
+    return {"Content-Type": "application/json", **auth_header(JELLYFIN_API_KEY)}
 
 
 def is_scanning(timeout: int = 10) -> bool:

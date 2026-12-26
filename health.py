@@ -3,6 +3,7 @@ import logging
 import requests
 
 import config
+import jellyfin
 import settings
 from config import TORRENTIO_BASE_URL
 
@@ -50,7 +51,7 @@ def check_all() -> list[dict]:
         services.append(_ping(
             "Jellyfin",
             f"{jellyfin_url.rstrip('/')}/System/Info/Public",
-            headers={"X-Emby-Token": jellyfin_key} if jellyfin_key else {},
+            headers=jellyfin.auth_header(jellyfin_key),
         ))
     seerr_url = _s("SEERR_URL")
     if seerr_url:

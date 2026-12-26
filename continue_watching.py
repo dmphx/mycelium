@@ -7,6 +7,7 @@ import requests
 
 import config
 import db
+import jellyfin
 import monitor
 import settings as _settings
 
@@ -23,7 +24,7 @@ def _jellyfin_resume_items() -> list[dict]:
         r = requests.get(
             f"{jellyfin_url.rstrip('/')}/Users/Me/Items/Resume",
             params={"Limit": 50},
-            headers={"X-Emby-Token": jellyfin_key},
+            headers=jellyfin.auth_header(jellyfin_key),
             timeout=8,
         )
         r.raise_for_status()

@@ -29,6 +29,7 @@ from pathlib import Path
 import requests
 
 import config
+import jellyfin
 try:
     import settings
 except Exception:
@@ -261,9 +262,7 @@ def _scan_jellyfin(updates):
     key = _cfg("JELLYFIN_API_KEY", "")
     if not url:
         return
-    headers = {"Content-Type": "application/json"}
-    if key:
-        headers["X-Emby-Token"] = key
+    headers = {"Content-Type": "application/json", **jellyfin.auth_header(key)}
     try:
         resp = requests.post("%s/Library/Media/Updated" % url.rstrip("/"),
                              headers=headers, data=json.dumps({"Updates": updates}),
