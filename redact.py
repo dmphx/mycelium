@@ -26,13 +26,16 @@ _ADDON_RESOURCE_RE = re.compile(r"(?i)/stream/(?:movie|series)/|/manifest\.json\
 
 
 def _mask_addon_path(match: re.Match) -> str:
-    word = match.group(0)
-    resource = _ADDON_RESOURCE_RE.search(word)
-    if not resource:
-        return word
-    scheme = word.find("://", 0, resource.start())
-    path = word.find("/", scheme + 3 if scheme >= 0 else 0, resource.start())
-    return word if path < 0 else f"{word[:path]}/{MASK}{word[resource.start():]}"
+    # One word can hold a list of addresses, and settings can hold commas and addresses. So each
+    # part runs from the end of the resource name before it, not from a separator.
+    word, masked, start = match.group(0), "", 0
+    for resource in _ADDON_RESOURCE_RE.finditer(word):
+        scheme = word.find("://", start, resource.start())
+        path = word.find("/", scheme + 3 if scheme >= 0 else start, resource.start())
+        masked += word[start:resource.start()] if path < 0 else f"{word[start:path]}/{MASK}"
+        masked += resource.group(0)
+        start = resource.end()
+    return masked + word[start:]
 
 
 def redact(text: str) -> str:

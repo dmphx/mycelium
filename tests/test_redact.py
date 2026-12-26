@@ -22,6 +22,11 @@ ADDON = "torbox=" + "a1b2c3d4" * 4 + "|sort=seeders"
     (f"https://addon.example/{ADDON}/stream/movie/tt0000001.json", ADDON, "https://addon.example/***/stream/movie/tt0000001.json"),
     (f"url: /stremio/id/{ADDON}/stream/series/tt0000001:1:2.json", ADDON, "url: /***/stream/series/tt0000001:1:2.json"),
     (f"'https://addon.example:8443/{ADDON}/manifest.json'", ADDON, "'https://addon.example:8443/***/manifest.json'"),
+    (f"https://a.example/{ADDON}/manifest.json,https://b.example/x,{ADDON}/manifest.json", ADDON,
+     "https://a.example/***/manifest.json,https://b.example/***/manifest.json"),
+    (f"https://a.example/{ADDON}/stream/movie/tt1.json,https://b.example/{ADDON}/stream/movie/tt1.json", ADDON,
+     "https://a.example/***/stream/movie/tt1.json,https://b.example/***/stream/movie/tt1.json"),
+    (f"https://a.example/{ADDON},https://b.example/x/manifest.json", ADDON, "https://a.example/***/manifest.json"),
 ])
 def test_path_credentials_are_masked(text, secret, left):
     assert redact.redact(text) == left and secret not in left
@@ -31,6 +36,7 @@ def test_path_credentials_are_masked(text, secret, left):
 @pytest.mark.parametrize("text", [
     "https://addon.example/stream/movie/tt0000001.json",
     "https://addon.example/manifest.json",
+    "https://a.example/manifest.json,https://b.example/manifest.json",
     "url: /stream/series/tt0000001:1:2.json",
     "GET /api/webhooks HTTP/1.1",
     "/library/bots/robot12/file.mkv",
@@ -47,7 +53,7 @@ def test_the_masks_from_before_still_hold():
 
 def test_long_text_is_quick():
     started = time.monotonic()
-    for text in ("/a" * 100_000, "://" * 60_000, " /" + "a" * 200_000, "/webhooks/" * 20_000):
+    for text in ("/a" * 100_000, "://" * 60_000, " /" + "a" * 200_000, "/webhooks/" * 20_000, "/a/manifest.json" * 20_000):
         redact.redact(text)
     assert time.monotonic() - started < 5
 
