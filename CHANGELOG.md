@@ -39,6 +39,9 @@ All notable changes to Mycelium are documented in this file.
 
 ### Fixed
 
+- Continue Watching looks up each enabled Jellyfin user by ID. This enables
+  next-episode searches; each series is searched at most once per run.
+
 - Plex played no sound when a viewer chose a later audio track whose format
   differs from the first one, for example AC3 first and EAC3 second. The
   transcoder wrapper forced the first track's decoder on every track; now it
