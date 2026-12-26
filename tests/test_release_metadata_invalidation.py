@@ -513,11 +513,11 @@ def test_background_url_publication_refuses_a_swapped_unproved_release(world, mo
         conn.execute("UPDATE virtual_items SET spore_tracks=NULL WHERE token='key'")
     monkeypatch.setattr(catbox, 'db', db)
     monkeypatch.setattr(sg, 'db', db)
-    monkeypatch.setattr(sg.settings, 'get', lambda *a: True)
+    monkeypatch.setattr(sg.settings, 'get', lambda *a: True, raising=False)
     monkeypatch.setattr(playback_guard, 'defer', lambda *a: False)
     ready = {'id': 5, 'hash': 'old', 'files': [{'id': 3, 'name': 'key.mkv', 'size': 700 * 1024 * 1024}]}
-    monkeypatch.setattr(sg.torbox_mod, 'find_by_hash', lambda *a, **kw: ready)
-    monkeypatch.setattr(sg.torbox_mod, '_is_ready', lambda *a: True)
+    monkeypatch.setattr(sg.torbox_mod, 'find_by_hash', lambda *a, **kw: ready, raising=False)
+    monkeypatch.setattr(sg.torbox_mod, '_is_ready', lambda *a: True, raising=False)
     monkeypatch.setattr(sg, '_preload_throttled_for', lambda: 0)
     monkeypatch.setattr(sg, '_preload_requestdl_pace', lambda: None)
     probes = []

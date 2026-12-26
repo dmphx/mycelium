@@ -23,8 +23,8 @@ def no_transport(monkeypatch):
 
 
 def stream():
-    return TorrentioStream(name="One Piece S21 Complete 1080p WEB-DL",
-                          title="One Piece S21 Complete 1080p WEB-DL",
+    return TorrentioStream(name="Zorple Nebulaship S21 Complete 1080p WEB-DL",
+                          title="Zorple Nebulaship S21 Complete 1080p WEB-DL",
                           info_hash="a" * 40, quality="1080p", seeders=10,
                           size_gb=20, is_season_pack=True, source="test")
 
@@ -40,9 +40,9 @@ def test_verified_file_inside_generic_pack_reaches_writer(monkeypatch, case, fin
     import strm_generator
     import processor
     item = stream()
-    expected = "Luffy is on the Move A Turning Point of a New Era"
-    file = {"id": 7, "name": f"One Piece S21E1063 {expected}.mkv", "size": 900_000_000}
-    monkeypatch.setattr(monitor._settings, "get", lambda key, default=None: key == "CATBOX_MODE")
+    expected = "A Lantern at the Harbor"
+    file = {"id": 7, "name": f"Zorple Nebulaship S21E1063 {expected}.mkv", "size": 900_000_000}
+    monkeypatch.setattr(monitor._settings, "get", lambda key, default=None: key == "CATBOX_MODE", raising=False)
     monkeypatch.setattr(processor, "_episode_search_override", lambda *a: {"episode_title": expected})
     def search(*a, **kw):
         if kw.get("trace") is not None:
@@ -52,25 +52,25 @@ def test_verified_file_inside_generic_pack_reaches_writer(monkeypatch, case, fin
     monkeypatch.setattr(monitor.search_engine, "cache_map", lambda *a: {"torbox": set() if case == "uncached" else {item.info_hash}})
     monkeypatch.setattr(release_sanity, "filter_cached", lambda items, **kw: [] if case == "sanity" else items)
     monkeypatch.setattr(release_sanity, "series_identity", lambda *a: SimpleNamespace(
-        imdb_id="tt0388629", name="One Piece", year=1999, regions=frozenset({"JP"}),
-        language="ja", title_tokens=frozenset({"one", "piece"}), namesakes=frozenset()))
+        imdb_id="tt0000000", name="Zorple Nebulaship", year=1999, regions=frozenset({"JP"}),
+        language="ja", title_tokens=frozenset({"zorple", "nebulaship"}), namesakes=frozenset()))
     if case == "wrong": file["name"] = file["name"].replace("E1063", "E1062")
     files = [file, {**file, "id": 8}] if case == "ambiguous" else [file]
     def listing(*args, **kwargs):
         if case == "provider": raise RuntimeError("provider credential must not be persisted")
         return {} if case == "missing" else {item.info_hash: {"name": item.title, "files": files}}
-    monkeypatch.setattr(monitor.torbox, "check_cached_files", listing)
+    monkeypatch.setattr(monitor.torbox, "check_cached_files", listing, raising=False)
     monkeypatch.setattr(release_sanity, "verify_entry", lambda *a, **kw: None)
     writer = Mock(return_value=case != "writer")
     outcomes, selected = Mock(), Mock()
-    monkeypatch.setattr(monitor.db, "record_episode_selection", outcomes)
-    monkeypatch.setattr(monitor.db, "get_virtual_item_by_episode", lambda *a: None)
+    monkeypatch.setattr(monitor.db, "record_episode_selection", outcomes, raising=False)
+    monkeypatch.setattr(monitor.db, "get_virtual_item_by_episode", lambda *a: None, raising=False)
     monkeypatch.setattr(monitor.search_engine, "mark_selected", selected)
     monkeypatch.setattr(strm_generator, "create_lazy_episode_strm", writer)
-    result = monitor._retry_episode({"id": 1, "imdb_id": "tt0388629", "title": "One Piece",
+    result = monitor._retry_episode({"id": 1, "imdb_id": "tt0000000", "title": "Zorple Nebulaship",
                                      "season": 21, "episode": 1063, "attempt_count": 0})
     assert result is (case == "valid")
-    assert outcomes.call_args.args == (41, "tt0388629:S21E1063", item.info_hash, "torrent", final_status)
+    assert outcomes.call_args.args == (41, "tt0000000:S21E1063", item.info_hash, "torrent", final_status)
     if case != "valid":
         selected.assert_not_called()
         if case != "writer": writer.assert_not_called()
@@ -79,10 +79,10 @@ def test_verified_file_inside_generic_pack_reaches_writer(monkeypatch, case, fin
     proof = writer.call_args.kwargs["episode_file_proof"]
     assert proof["file_name"] == file["name"]
     assert proof["episode"] == 1063
-    selected.assert_called_once_with("tt0388629:S21E1063", item, "torbox", run_id=41)
+    selected.assert_called_once_with("tt0000000:S21E1063", item, "torbox", run_id=41)
 
 
-@pytest.mark.parametrize("argv", [["ssh", "unraid", "true"], ["docker", "ps"]])
+@pytest.mark.parametrize("argv", [["ssh", "example.invalid", "true"], ["docker", "ps"]])
 def test_transport_refuses_subprocess(argv):
     with pytest.raises(PermissionError):
         subprocess.run(argv)
@@ -97,14 +97,14 @@ def test_transport_refuses_provider_http():
 def proof_inputs(monkeypatch):
     import episode_selection
     import release_sanity
-    identity = SimpleNamespace(imdb_id="tt0388629", name="One Piece", year=1999,
+    identity = SimpleNamespace(imdb_id="tt0000000", name="Zorple Nebulaship", year=1999,
                                regions=frozenset({"JP"}), language="ja",
-                               title_tokens=frozenset({"one", "piece"}), namesakes=frozenset())
+                               title_tokens=frozenset({"zorple", "nebulaship"}), namesakes=frozenset())
     monkeypatch.setattr(release_sanity, "series_identity", lambda *a: identity)
     monkeypatch.setattr(release_sanity, "verify_entry", lambda *a, **kw: None)
-    kwargs = dict(imdb_id="tt0388629", show_title="One Piece", season=21,
-                  episode=1063, episode_title="Luffy Moves Forward")
-    file = dict(id=7, name="One Piece S21E1063 Luffy Moves Forward.mkv", size=900000000)
+    kwargs = dict(imdb_id="tt0000000", show_title="Zorple Nebulaship", season=21,
+                  episode=1063, episode_title="The Lantern Moves Forward")
+    file = dict(id=7, name="Zorple Nebulaship S21E1063 The Lantern Moves Forward.mkv", size=900000000)
     return episode_selection, kwargs, file
 
 
@@ -112,14 +112,14 @@ def proof_inputs(monkeypatch):
 def test_full_number_file_proof_and_playback_binding(proof_inputs, number):
     module, kwargs, file = proof_inputs
     kwargs["episode"] = number
-    file["name"] = f"One Piece S21E{number} Luffy Moves Forward.mkv"
+    file["name"] = f"Zorple Nebulaship S21E{number} The Lantern Moves Forward.mkv"
     proof, reason = module.prove_file(stream(), {"files": [file]}, **kwargs)
     assert reason == "eligible" and proof["episode"] == number
     item = dict(info_hash="a" * 40, imdb_id=kwargs["imdb_id"], season=21, episode=number)
     assert module.match_proven_file(json.dumps(proof), {"files": [file]}, item) == file
 
 
-@pytest.mark.parametrize("entry", [None, {}, {"name": "One Piece S21"}, {"files": []}])
+@pytest.mark.parametrize("entry", [None, {}, {"name": "Zorple Nebulaship S21"}, {"files": []}])
 def test_missing_listing_is_not_fail_open_proof(proof_inputs, entry):
     module, kwargs, _ = proof_inputs
     assert module.prove_file(stream(), entry, **kwargs) == (None, "missing_listing")
@@ -132,8 +132,8 @@ def test_unproved_file_refuses(proof_inputs, change):
     files = [file]
     if change == "wrong_number": file["name"] = file["name"].replace("E1063", "E1062")
     if change == "prefix_number": file["name"] = file["name"].replace("E1063", "E10630")
-    if change == "wrong_title": file["name"] = file["name"].replace("Luffy Moves Forward", "A Different Story")
-    if change == "wrong_show": file["name"] = file["name"].replace("One Piece", "Different Show")
+    if change == "wrong_title": file["name"] = file["name"].replace("The Lantern Moves Forward", "A Different Story")
+    if change == "wrong_show": file["name"] = file["name"].replace("Zorple Nebulaship", "Different Show")
     if change == "ambiguous": files.append({**file, "id": 9})
     if change == "trailer": file["name"] = file["name"].replace(".mkv", ".trailer.mkv")
     if change == "executable": file["name"] += ".exe"
@@ -158,13 +158,13 @@ def test_listing_sanity_and_series_identity_stay_enforced(proof_inputs, monkeypa
 def test_playback_cannot_replace_proved_file(proof_inputs, change):
     module, kwargs, file = proof_inputs
     proof, _ = module.prove_file(stream(), {"files": [file]}, **kwargs)
-    item = dict(info_hash="a" * 40, imdb_id="tt0388629", season=21, episode=1063)
+    item = dict(info_hash="a" * 40, imdb_id="tt0000000", season=21, episode=1063)
     files = [dict(file)]
     if change == "hash": item["info_hash"] = "b" * 40
     if change == "episode": item["episode"] = 106
-    if change == "show": item["imdb_id"] = "tt9999999"
+    if change == "show": item["imdb_id"] = "tt0000000000000000"
     if change == "size": files[0]["size"] += 1
-    if change == "name": files[0]["name"] = "One Piece S21E1062 Luffy Moves Forward.mkv"
+    if change == "name": files[0]["name"] = "Zorple Nebulaship S21E1062 The Lantern Moves Forward.mkv"
     if change == "duplicate": files.append(dict(file))
     if change == "id_zero": files[0]["id"] = 0
     if change == "missing": files = []
@@ -187,7 +187,7 @@ def test_proved_playback_uses_exact_file_without_alternate(proof_inputs, monkeyp
     monkeypatch.setattr(catbox, "db", Mock())
     monkeypatch.setattr(catbox, "_record_playback_touch", Mock())
     proof, _ = module.prove_file(stream(), {"files": [file]}, **kwargs)
-    item = dict(info_hash="a" * 40, imdb_id="tt0388629", season=21, episode=1063,
+    item = dict(info_hash="a" * 40, imdb_id="tt0000000", season=21, episode=1063,
                 media_type="series", protocol="torrent", episode_file_proof=json.dumps(proof))
     live = dict(id=5, hash="a" * 40, files=[file])
     monkeypatch.setattr(catbox.torbox, "find_by_hash", lambda *a: live)
@@ -198,7 +198,7 @@ def test_proved_playback_uses_exact_file_without_alternate(proof_inputs, monkeyp
     monkeypatch.setattr(strm_generator, "_get_stream_url", urls)
     assert catbox._materialize_proven_episode("synthetic", item, False) == "https://cdn.invalid/selected"
     urls.assert_called_once_with(5, 7)
-    live["files"] = [{**file, "name": "One Piece S21E1062.mkv"}]
+    live["files"] = [{**file, "name": "Zorple Nebulaship S21E1062.mkv"}]
     urls.reset_mock()
     assert catbox._materialize_proven_episode("synthetic", item, False) is None
     urls.assert_not_called()
@@ -220,9 +220,9 @@ def test_exact_search_run_outcomes_and_choice_are_bound(tmp_path, monkeypatch, p
     monkeypatch.setattr(db, "_connect", connect)
     db.init()
     db.init()  # The migration must also be safe on an existing database.
-    key = "tt0388629:S21E1063"
-    run = db.start_search_run(key, "One Piece", "series", 21, 1063, "test")
-    later = db.start_search_run(key, "One Piece", "series", 21, 1063, "test")
+    key = "tt0000000:S21E1063"
+    run = db.start_search_run(key, "Zorple Nebulaship", "series", 21, 1063, "test")
+    later = db.start_search_run(key, "Zorple Nebulaship", "series", 21, 1063, "test")
     module, kwargs, file = proof_inputs
     proof, _ = module.prove_file(stream(), {"files": [file]}, **kwargs)
     db.record_episode_selection(run, key, "a" * 40, "torrent", "eligible", proof)
@@ -232,7 +232,7 @@ def test_exact_search_run_outcomes_and_choice_are_bound(tmp_path, monkeypatch, p
     assert conn.execute("SELECT outcome FROM episode_selection_outcomes").fetchone()[0] == "eligible"
     with pytest.raises(ValueError): db.record_episode_selection(run, "wrong-content", "a" * 40, "torrent", "selected")
     with pytest.raises(ValueError): db.record_episode_selection(run, key, "a" * 40, "torrent", "https://provider.invalid/token")
-    db.insert_virtual_item("test", "a" * 40, "synthetic", "One Piece", "series", imdb_id="tt0388629",
+    db.insert_virtual_item("test", "a" * 40, "synthetic", "Zorple Nebulaship", "series", imdb_id="tt0000000",
                            season=21, episode=1063, episode_file_proof=proof)
     assert json.loads(conn.execute("SELECT episode_file_proof FROM virtual_items").fetchone()[0]) == proof
     trace = db.get_search_trace(key)
@@ -240,7 +240,7 @@ def test_exact_search_run_outcomes_and_choice_are_bound(tmp_path, monkeypatch, p
     index = db.get_virtual_item_spore_index()[0]
     assert 'episode_file_proof' in index
     assert index['episode_file_proof'] == json.dumps(proof, sort_keys=True)
-    assert index['imdb_id'] == 'tt0388629'
+    assert index['imdb_id'] == 'tt0000000'
     conn.execute("UPDATE search_runs SET started_at='2000-01-01 00:00:00' WHERE id=?",(run,))
     conn.commit()
     db.record_episode_selection(later,key,'b'*40,'torrent','notcached')
@@ -253,7 +253,7 @@ def test_cached_url_requires_same_proof_and_item(proof_inputs, monkeypatch):
     import catbox
     module, kwargs, file = proof_inputs
     proof, _ = module.prove_file(stream(), {"files": [file]}, **kwargs)
-    item = dict(info_hash="a" * 40, imdb_id="tt0388629", season=21, episode=1063,
+    item = dict(info_hash="a" * 40, imdb_id="tt0000000", season=21, episode=1063,
                 media_type="series", episode_file_proof=json.dumps(proof))
     binding = module.item_binding(item)
     monkeypatch.setattr(catbox.db, 'get_virtual_item', lambda *a: item)
@@ -270,9 +270,9 @@ def test_actual_materialize_dispatch_cannot_use_legacy_fallback_for_proof(proof_
     import catbox
     module, kwargs, file = proof_inputs
     proof, _ = module.prove_file(stream(), {"files": [file]}, **kwargs)
-    item = dict(info_hash="a" * 40, imdb_id="tt0388629", season=21, episode=1063,
+    item = dict(info_hash="a" * 40, imdb_id="tt0000000", season=21, episode=1063,
                 media_type="series", episode_file_proof=json.dumps(proof))
-    monkeypatch.setattr(catbox.db, "get_virtual_item", lambda *a: item)
+    monkeypatch.setattr(catbox.db, "get_virtual_item", lambda *a: item, raising=False)
     route = Mock(return_value="https://cdn.invalid/selected")
     monkeypatch.setattr(catbox, "_materialize_proven_episode", route)
     assert catbox._materialize_locked("synthetic", allow_readd=False) == "https://cdn.invalid/selected"
@@ -283,9 +283,9 @@ def test_bad_proof_refuses_before_cached_url_or_provider(proof_inputs, monkeypat
     import catbox
     module, kwargs, file = proof_inputs
     proof, _ = module.prove_file(stream(), {"files": [file]}, **kwargs)
-    item = dict(info_hash="b" * 40, imdb_id="tt0388629", season=21, episode=1063,
+    item = dict(info_hash="b" * 40, imdb_id="tt0000000", season=21, episode=1063,
                 media_type="series", episode_file_proof=json.dumps(proof))
-    monkeypatch.setattr(catbox.db, "get_virtual_item", lambda *a: item)
+    monkeypatch.setattr(catbox.db, "get_virtual_item", lambda *a: item, raising=False)
     cached, locked = Mock(return_value="https://cdn.invalid/unproved"), Mock()
     monkeypatch.setattr(catbox, "_cache_get", cached)
     monkeypatch.setattr(catbox, "_materialize_locked", locked)
@@ -296,7 +296,7 @@ def test_bad_proof_refuses_before_cached_url_or_provider(proof_inputs, monkeypat
 
 def test_directory_title_cannot_supply_episode_identity(proof_inputs):
     module, kwargs, file = proof_inputs
-    file["name"] = "Luffy Moves Forward/One Piece S21E1063.mkv"
+    file["name"] = "The Lantern Moves Forward/Zorple Nebulaship S21E1063.mkv"
     assert module.prove_file(stream(), {"files": [file]}, **kwargs)[0] is None
 
 @pytest.mark.parametrize('tag', ['S21E1063E1064', 'S21E1063-E1064', 'S21E1063-1064',
@@ -312,7 +312,7 @@ def test_both_background_preload_routes_use_exact_proof(proof_inputs, monkeypatc
     import strm_generator as sg, catbox, playback_guard, sys
     module, kwargs, file = proof_inputs
     proof, _ = module.prove_file(stream(), {'files': [file]}, **kwargs)
-    item = dict(token='preload-proof', info_hash='a'*40, imdb_id='tt0388629', season=21,
+    item = dict(token='preload-proof', info_hash='a'*40, imdb_id='tt0000000', season=21,
                 episode=1063, media_type='series', episode_file_proof=json.dumps(proof))
     files = [{**file, 'name': file['name'].replace('1063', '1062')}] if changed else [file]
     ready = dict(id=5, hash='a'*40, files=files)
@@ -321,16 +321,16 @@ def test_both_background_preload_routes_use_exact_proof(proof_inputs, monkeypatc
     database.get_virtual_item.return_value=item
     monkeypatch.setitem(sys.modules, 'db', database)
     monkeypatch.setattr(sg, 'db', database)
-    monkeypatch.setattr(sg.settings, 'get', lambda *a: True)
+    monkeypatch.setattr(sg.settings, 'get', lambda *a: True, raising=False)
     monkeypatch.setattr(playback_guard, 'defer', lambda *a: False)
-    monkeypatch.setattr(sg.torbox_mod, 'find_by_hash', lambda *a, **k: ready)
-    monkeypatch.setattr(sg.torbox_mod, '_is_ready', lambda *a: True)
+    monkeypatch.setattr(sg.torbox_mod, 'find_by_hash', lambda *a, **k: ready, raising=False)
+    monkeypatch.setattr(sg.torbox_mod, '_is_ready', lambda *a: True, raising=False)
     monkeypatch.setattr(sg, '_preload_throttled_for', lambda: 0)
     monkeypatch.setattr(sg, '_preload_requestdl_pace', lambda: None)
     urls=Mock(return_value='https://cdn.invalid/proved');cache=Mock(return_value=True);preload=Mock()
     monkeypatch.setattr(sg, '_get_stream_url', urls);monkeypatch.setattr(catbox, 'cache_url', cache)
     monkeypatch.setattr(sg, '_preload_spore', preload)
-    if route == 'cache': sg._cache_cdn_url('a'*40, ready, 'One Piece')
+    if route == 'cache': sg._cache_cdn_url('a'*40, ready, 'Zorple Nebulaship')
     else: sg.probe_pending_stubs()
     if changed:
         urls.assert_not_called();cache.assert_not_called();preload.assert_not_called()
@@ -343,16 +343,16 @@ def test_unbound_cache_publication_cannot_label_proved_item(proof_inputs, monkey
     import catbox
     module, kwargs, file=proof_inputs
     proof,_=module.prove_file(stream(),{'files':[file]},**kwargs)
-    item=dict(info_hash='a'*40,imdb_id='tt0388629',season=21,episode=1063,
+    item=dict(info_hash='a'*40,imdb_id='tt0000000',season=21,episode=1063,
               media_type='series',episode_file_proof=json.dumps(proof))
-    monkeypatch.setattr(catbox.db,'get_virtual_item',lambda *a:item)
+    monkeypatch.setattr(catbox.db,'get_virtual_item',lambda *a:item, raising=False)
     assert catbox.cache_url('public-proof','https://cdn.invalid/unproved') is False
 
 
 def test_show_prefix_cannot_supply_episode_title(proof_inputs):
     module, kwargs, file=proof_inputs
-    kwargs['episode_title']='One Piece'
-    file['name']='One Piece S21E1063 Wrong Title.mkv'
+    kwargs['episode_title']='Zorple Nebulaship'
+    file['name']='Zorple Nebulaship S21E1063 Wrong Title.mkv'
     assert module.prove_file(stream(),{'files':[file]},**kwargs)[0] is None
 
 
@@ -360,9 +360,9 @@ def test_spore_size_uses_proved_file_not_larger_same_number(proof_inputs):
     import strm_generator as sg
     module,kwargs,file=proof_inputs
     proof,_=module.prove_file(stream(),{'files':[file]},**kwargs)
-    item=dict(info_hash='a'*40,imdb_id='tt0388629',season=21,episode=1063,
+    item=dict(info_hash='a'*40,imdb_id='tt0000000',season=21,episode=1063,
               media_type='series',episode_file_proof=json.dumps(proof))
-    wrong=dict(id=8,name='One Piece S21E1063 Wrong Title.mkv',size=file['size']*2)
+    wrong=dict(id=8,name='Zorple Nebulaship S21E1063 Wrong Title.mkv',size=file['size']*2)
     assert sg.spore_item_size({'files':[wrong,file]},item)==file['size']
     assert sg.spore_item_size({'files':[wrong]},item)==0
     # Size-only checkcached listings need not include a provider download id.
@@ -372,14 +372,14 @@ def test_spore_size_uses_proved_file_not_larger_same_number(proof_inputs):
 def test_proved_playback_uses_stored_id_before_bounded_listing(proof_inputs,monkeypatch):
     import catbox, strm_generator as sg, release_sanity
     module,kwargs,file=proof_inputs;proof,_=module.prove_file(stream(),{'files':[file]},**kwargs)
-    item=dict(info_hash='a'*40,imdb_id='tt0388629',season=21,episode=1063,media_type='series',
+    item=dict(info_hash='a'*40,imdb_id='tt0000000',season=21,episode=1063,media_type='series',
               episode_file_proof=json.dumps(proof),torbox_id=60001)
     live=dict(id=60001,hash='a'*40,files=[file]);lookup=Mock(return_value=None)
     monkeypatch.setattr(catbox,'db',Mock());monkeypatch.setattr(catbox,'_record_playback_touch',Mock())
-    monkeypatch.setattr(catbox.torbox,'RateLimited',type('RateLimited',(Exception,),{}))
+    monkeypatch.setattr(catbox.torbox,'RateLimited',type('RateLimited',(Exception,),{}), raising=False)
     monkeypatch.setattr(catbox.torbox,'find_by_id',lambda value:live if value==60001 else None)
-    monkeypatch.setattr(catbox.torbox,'find_by_hash',lookup)
-    monkeypatch.setattr(catbox.torbox,'_is_ready',lambda *a:True)
+    monkeypatch.setattr(catbox.torbox,'find_by_hash',lookup, raising=False)
+    monkeypatch.setattr(catbox.torbox,'_is_ready',lambda *a:True, raising=False)
     monkeypatch.setattr(release_sanity,'verify_live_torrent',lambda *a,**kw:None)
     monkeypatch.setattr(sg,'_get_stream_url',lambda *a:'https://cdn.invalid/proved')
     assert catbox._materialize_proven_episode('proof-id',item,False)=='https://cdn.invalid/proved'

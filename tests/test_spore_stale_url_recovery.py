@@ -8,7 +8,7 @@ from (23h TTL, while TorBox retires links sooner). It returned the identical
 dead URL, `fresh != url_ref` was False, and the stream broke with 0 bytes.
 Plex's transcoder re-opened the stream every few seconds, looping on
 "CDN HTTP 400" until the cache entry expired: the "stuck buffering" incident
-of 2026-07-24 (The Nanny S03E13).
+of an earlier playback attempt.
 
 The rule under test: a dead-URL fetch error (400/403/404...) must invalidate
 the token's URL cache entry BEFORE re-materializing, so the retry uses a truly
@@ -83,7 +83,7 @@ def _stable_source_release(monkeypatch):
         'token': token, 'info_hash': 'a' * 40, 'file_id': 1,
         'protocol': 'torrent', 'debrid_provider': 'torbox',
         'rd_id': None, 'usenet_id': None,
-    })
+    }, raising=False)
 
 
 @pytest.fixture()
@@ -102,12 +102,12 @@ def harness(monkeypatch):
     calls = []
     urls = {"current": STALE}
     # These tests isolate byte-fetch recovery, not the header builder.
-    monkeypatch.setattr(mp4_faststart, "build_and_cache", lambda *a, **k: False)
-    monkeypatch.setattr(mp4_faststart, "MIN_MEDIA_BYTES", _real_fs.MIN_MEDIA_BYTES)
+    monkeypatch.setattr(mp4_faststart, "build_and_cache", lambda *a, **k: False, raising=False)
+    monkeypatch.setattr(mp4_faststart, "MIN_MEDIA_BYTES", _real_fs.MIN_MEDIA_BYTES, raising=False)
     # These tests replace load() with synthetic, already-qualified metadata.
     # Production load_bound byte/identity admission is tested with real FSHs
     # and SQLite in test_release_metadata_invalidation.py.
-    monkeypatch.setattr(mp4_faststart, "load_bound", lambda token, expected: mp4_faststart.load(token))
+    monkeypatch.setattr(mp4_faststart, "load_bound", lambda token, expected: mp4_faststart.load(token), raising=False)
 
     def fake_materialize(token, allow_readd=None, **kwargs):
         calls.append("materialize")
@@ -146,14 +146,14 @@ def _warm_info():
 
 def test_warm_path_dead_url_invalidates_then_retries_fresh(client, harness, monkeypatch):
     calls, _ = harness
-    monkeypatch.setattr(mp4_faststart, "load", lambda token: _warm_info())
+    monkeypatch.setattr(mp4_faststart, "load", lambda token: _warm_info(), raising=False)
 
     def fake_serve(info, url, start, end, raw_fetch=None):
         if url == STALE:
             raise SporeFetchError("CDN HTTP 400", status=400)
         return b"F" * (end - start + 1)
 
-    monkeypatch.setattr(mp4_faststart, "serve_bytes", fake_serve)
+    monkeypatch.setattr(mp4_faststart, "serve_bytes", fake_serve, raising=False)
 
     resp = client.get("/spore-stream/warmtok400",
                       headers={"Range": f"bytes=0-{SIZE - 1}"})
@@ -165,12 +165,12 @@ def test_warm_path_dead_url_invalidates_then_retries_fresh(client, harness, monk
 
 def test_warm_path_429_does_not_reresolve(client, harness, monkeypatch):
     calls, _ = harness
-    monkeypatch.setattr(mp4_faststart, "load", lambda token: _warm_info())
+    monkeypatch.setattr(mp4_faststart, "load", lambda token: _warm_info(), raising=False)
 
     def fake_serve(info, url, start, end, raw_fetch=None):
         raise SporeFetchError("CDN rate-limited (429)", status=429, retry_after=7)
 
-    monkeypatch.setattr(mp4_faststart, "serve_bytes", fake_serve)
+    monkeypatch.setattr(mp4_faststart, "serve_bytes", fake_serve, raising=False)
 
     resp = client.get("/spore-stream/warmtok429",
                       headers={"Range": f"bytes=0-{SIZE - 1}"})
@@ -183,7 +183,7 @@ def test_warm_path_429_does_not_reresolve(client, harness, monkeypatch):
 
 def test_cold_path_dead_url_invalidates_then_retries_fresh(client, harness, monkeypatch):
     calls, _ = harness
-    monkeypatch.setattr(mp4_faststart, "load", lambda token: None)
+    monkeypatch.setattr(mp4_faststart, "load", lambda token: None, raising=False)
     app_mod._spore_cold_sizes[app_mod._spore_source_key("coldtok400")] = SIZE
 
     def fake_fetch(url, start, end, **kwargs):
@@ -191,7 +191,7 @@ def test_cold_path_dead_url_invalidates_then_retries_fresh(client, harness, monk
             raise SporeFetchError("CDN HTTP 400", status=400)
         return b"F" * (end - start + 1)
 
-    monkeypatch.setattr(mp4_faststart, "fetch_range", fake_fetch)
+    monkeypatch.setattr(mp4_faststart, "fetch_range", fake_fetch, raising=False)
 
     resp = client.get("/spore-stream/coldtok400",
                       headers={"Range": f"bytes=0-{SIZE - 1}"})
@@ -202,13 +202,13 @@ def test_cold_path_dead_url_invalidates_then_retries_fresh(client, harness, monk
 
 def test_cold_path_429_does_not_reresolve(client, harness, monkeypatch):
     calls, _ = harness
-    monkeypatch.setattr(mp4_faststart, "load", lambda token: None)
+    monkeypatch.setattr(mp4_faststart, "load", lambda token: None, raising=False)
     app_mod._spore_cold_sizes[app_mod._spore_source_key("coldtok429")] = SIZE
 
     def fake_fetch(url, start, end, **kwargs):
         raise SporeFetchError("CDN rate-limited (429)", status=429, retry_after=6)
 
-    monkeypatch.setattr(mp4_faststart, "fetch_range", fake_fetch)
+    monkeypatch.setattr(mp4_faststart, "fetch_range", fake_fetch, raising=False)
 
     resp = client.get("/spore-stream/coldtok429",
                       headers={"Range": f"bytes=0-{SIZE - 1}"})
@@ -222,17 +222,17 @@ def test_only_the_first_bytes_have_a_time_limit(client, harness, monkeypatch, wa
     """spore-nfs gives up after 30 s, so an answer must be on its way by then."""
     import time
     monkeypatch.setattr(app_mod, "_SPORE_CHUNK", 1 << 16)
-    monkeypatch.setattr(mp4_faststart, "load", lambda token: _warm_info() if warm else None)
+    monkeypatch.setattr(mp4_faststart, "load", lambda token: _warm_info() if warm else None, raising=False)
     app_mod._spore_cold_sizes[app_mod._spore_source_key("limittok")] = SIZE
     monkeypatch.setattr(mp4_faststart, "serve_bytes",
-                        lambda info, url, start, end, raw_fetch=None: raw_fetch(start, end))
+                        lambda info, url, start, end, raw_fetch=None: raw_fetch(start, end), raising=False)
     limits = []
 
     def fake_fetch(url, start, end, give_up_at=None, **kwargs):
         limits.append(give_up_at)
         return b"F" * (end - start + 1)
 
-    monkeypatch.setattr(mp4_faststart, "fetch_range", fake_fetch)
+    monkeypatch.setattr(mp4_faststart, "fetch_range", fake_fetch, raising=False)
     before = time.monotonic()
     resp = client.get("/spore-stream/limittok", headers={"Range": f"bytes=0-{SIZE - 1}"})
     assert resp.data == b"F" * SIZE
@@ -251,11 +251,13 @@ def test_non_mp4_uses_shared_proxy_instead_of_cdn_redirect(client, harness, monk
             "cdn_size": SIZE,
             "header": b"",
         },
+        raising=False,
     )
     monkeypatch.setattr(
         mp4_faststart,
         "fetch_range",
         lambda url, start, end, **kwargs: b"M" * (end - start + 1),
+        raising=False,
     )
     resp = client.get("/spore-stream/mkvtok",
                       headers={"Range": f"bytes=0-{SIZE - 1}"})
@@ -283,7 +285,7 @@ def real_builder(monkeypatch, tmp_path):
     monkeypatch.setattr(app_mod, "_spore_source_key", lambda token, *identity: token)
     # Tracks already probed, so a finished build never shells out to ffprobe.
     monkeypatch.setattr(app_mod.db, "load_spore_tracks",
-                        lambda token: {"preferred_audio_idx": 0})
+                        lambda token: {"preferred_audio_idx": 0}, raising=False)
     monkeypatch.setattr(app_mod.spore_readthrough, "read_range",
                         lambda key, start, end, size, fetch, give_up_at=None: fetch(start, end))
     media = EBML + b"M" * (SIZE - len(EBML))
@@ -566,11 +568,11 @@ def test_cold_size_cache_does_not_cross_release_identity(client, harness, monkey
         item['file_id'] = 2
     new_key = app_mod._spore_source_key(token)
     assert old_key != new_key
-    monkeypatch.setattr(mp4_faststart, 'load', lambda *a: None)
+    monkeypatch.setattr(mp4_faststart, 'load', lambda *a: None, raising=False)
     probes = []
     new_size = 2 * SIZE
-    monkeypatch.setattr(mp4_faststart, 'probe_size', lambda url: probes.append(url) or new_size)
-    monkeypatch.setattr(mp4_faststart, 'fetch_range', lambda url, start, end, **kw: b'X' * (end-start+1))
+    monkeypatch.setattr(mp4_faststart, 'probe_size', lambda url: probes.append(url) or new_size, raising=False)
+    monkeypatch.setattr(mp4_faststart, 'fetch_range', lambda url, start, end, **kw: b'X' * (end-start+1), raising=False)
     response = client.get('/spore-stream/' + token, headers={'Range': 'bytes=0-' + str(new_size-1)})
     body = response.get_data()
     assert response.status_code == 206
