@@ -102,10 +102,27 @@ if [ "$spore_replaced" = "1" ]; then
     # ── Read .minfo options ────────────────────────────────────────────────────
     preferred_audio=""
     cdn_audio_codec=""
+    cdn_video_codec=""
     if [ -f "$spore_minfo" ]; then
+        cdn_video_codec=$(grep "^cdn_video_codec=" "$spore_minfo" | head -1 | cut -d= -f2)
         preferred_audio=$(grep "^preferred_audio=" "$spore_minfo" | head -1 | cut -d= -f2)
         cdn_audio_codec=$(grep "^cdn_audio_codec=" "$spore_minfo" | head -1 | cut -d= -f2)
     fi
+    # cdn_audio_codec describes the FIRST audio track of the file only (input
+    # stream 1). A file can mix codecs, e.g. AC3 for one language and EAC3 for
+    # the next. For any later track Plex's own hint is the right source, because
+    # a later track only exists in Plex after the real tracks were read.
+    _describes_first_audio() {
+        [ "$1" = "1" ] || [ "$1" = "a:0" ]
+    }
+    # Native decoder name for an EAE or PCM hint, e.g. eac3_eae -> eac3.
+    _native_name() {
+        case "$1" in
+            dts_ma_eae) echo "dca" ;;
+            *_eae)      echo "${1%_eae}" ;;
+            *)          echo "$1" ;;
+        esac
+    }
     _native_audio_decoder=0
     case "$cdn_audio_codec" in
         aac|ac3|opus|flac|mp3|vorbis|pcm_*) _native_audio_decoder=1 ;;
@@ -166,6 +183,8 @@ if [ "$spore_replaced" = "1" ]; then
         cleaned=()
         skip_next=0
         removed_eae_indices=()
+        removed_eae_codecs=()
+        kept_later_track=0
         for idx in "${!newargs[@]}"; do
             if [ "$skip_next" = "1" ]; then
                 skip_next=0
@@ -186,14 +205,18 @@ if [ "$spore_replaced" = "1" ]; then
                 # Always remove PCM hints. For EAE hints: only remove on copy mode.
                 _is_pcm=0
                 [[ "$next_arg" =~ ^pcm_s[0-9]+(le|be)$ ]] && _is_pcm=1
-                if [ "$_is_pcm" = "1" ] || [ "$_audio_output_is_copy" = "1" ] || [ "$_native_audio_decoder" = "1" ] || [ -n "$_strm_tmp_minfo" ]; then
+                stream_n="${arg#-codec:}"
+                _native_here=0
+                [ "$_native_audio_decoder" = "1" ] && _describes_first_audio "$stream_n" && _native_here=1
+                if [ "$_is_pcm" = "1" ] || [ "$_audio_output_is_copy" = "1" ] || [ "$_native_here" = "1" ] || [ -n "$_strm_tmp_minfo" ]; then
                     skip_next=1
-                    stream_n="${arg#-codec:}"
                     removed_eae_indices+=("$stream_n")
+                    removed_eae_codecs+=("$(_native_name "$next_arg")")
                     echo "$(date '+%H:%M:%S') WRAP removed pre-input: $arg $next_arg" >> "$SPORE_LOG"
                     echo "SPORE-WRAP: removed pre-input hint: $arg $next_arg" >&2
                     continue
                 else
+                    _describes_first_audio "$stream_n" || kept_later_track=1
                     echo "$(date '+%H:%M:%S') WRAP kept pre-input: $arg $next_arg (transcode mode, EAE needed)" >> "$SPORE_LOG"
                 fi
             fi
@@ -201,7 +224,9 @@ if [ "$spore_replaced" = "1" ]; then
             # When transcoding (e.g. EAC3->AC3 for MiTV), -eae_prefix tells
             # eac3_eae which watchfolder to use. Removing it causes EAE timeout.
             if [ "$idx" -lt "$i_pos" ] && { [[ "$arg" =~ ^-eae_prefix:[0-9]+$ ]] || [[ "$arg" =~ ^-eae_prefix:[a-z]:[0-9]+$ ]]; }; then
-                if [ "$_audio_output_is_copy" = "1" ] || [ "$_native_audio_decoder" = "1" ] || [ -n "$_strm_tmp_minfo" ]; then
+                _native_here=0
+                [ "$_native_audio_decoder" = "1" ] && _describes_first_audio "${arg#-eae_prefix:}" && _native_here=1
+                if [ "$_audio_output_is_copy" = "1" ] || [ "$_native_here" = "1" ] || [ -n "$_strm_tmp_minfo" ]; then
                     skip_next=1
                     echo "$(date '+%H:%M:%S') WRAP removed -eae_prefix: $arg $next_arg (native/copy path, no EAE)" >> "$SPORE_LOG"
                     echo "SPORE-WRAP: removed EAE prefix hint: $arg" >&2
@@ -313,11 +338,16 @@ if [ "$spore_replaced" = "1" ]; then
             back=("${newargs[@]:$i_pos_n}")
             # Use removed EAE stream indices if available; otherwise default to 1
             inject_indices=("${removed_eae_indices[@]}")
-            if [ ${#inject_indices[@]} -eq 0 ]; then
+            inject_codecs=("${removed_eae_codecs[@]}")
+            if [ ${#inject_indices[@]} -eq 0 ] && [ "$kept_later_track" = "0" ]; then
                 inject_indices=(1)
+                inject_codecs=("$cdn_audio_codec")
             fi
             native_hints=()
-            for ei in "${inject_indices[@]}"; do
+            for ii in "${!inject_indices[@]}"; do
+                ei="${inject_indices[$ii]}"
+                native_codec="${inject_codecs[$ii]}"
+                _describes_first_audio "$ei" && native_codec="$cdn_audio_codec"
                 if _output_is_copy "$ei"; then
                     # Output is copy: no decode happens, no decoder hint needed.
                     # Injecting one would trigger EAE init which fails on HTTP input.
@@ -325,9 +355,9 @@ if [ "$spore_replaced" = "1" ]; then
                     echo "SPORE-WRAP: skip decoder hint -codec:${ei} (output=copy, EAE not needed)" >&2
                     continue
                 fi
-                native_hints+=("-codec:${ei}" "$cdn_audio_codec")
-                echo "$(date '+%H:%M:%S') WRAP inject native decoder: -codec:${ei} ${cdn_audio_codec}" >> "$SPORE_LOG"
-                echo "SPORE-WRAP: injected native decoder: -codec:${ei} ${cdn_audio_codec}" >&2
+                native_hints+=("-codec:${ei}" "$native_codec")
+                echo "$(date '+%H:%M:%S') WRAP inject native decoder: -codec:${ei} ${native_codec}" >> "$SPORE_LOG"
+                echo "SPORE-WRAP: injected native decoder: -codec:${ei} ${native_codec}" >&2
             done
             newargs=("${front[@]}" "${native_hints[@]}" "${back[@]}")
         fi
@@ -380,6 +410,37 @@ if [ "$spore_replaced" = "1" ]; then
         esac
     }
     _src_fam=$(_codec_family "$_vcodec_pre")
+
+    # Plex keeps the video codec it read from the placeholder stub until the title
+    # is analyzed again. When Mycelium has probed the real file since, trust that
+    # codec: decoding or labelling HEVC as H264 yields only unreadable packets.
+    _cdn_fam=$(_codec_family "$cdn_video_codec")
+    case "$_cdn_fam" in
+        h264|hevc|av1|vp9)
+            if [ -n "$_src_fam" ] && [ "$_src_fam" != "$_cdn_fam" ]; then
+                _fixed=()
+                _sk=0
+                _past_i=0
+                for idx in "${!newargs[@]}"; do
+                    [ "$_sk" -gt 0 ] && { _sk=$((_sk-1)); continue; }
+                    [ "${newargs[$idx]}" = "-i" ] && _past_i=1
+                    if [ "$_past_i" = "0" ]; then
+                        case "${newargs[$idx]}" in
+                            -codec:0|-codec:#0x01|-codec:#0x1)
+                                _sk=1
+                                # Let FFmpeg pick its own AV1 decoder.
+                                [ "$_cdn_fam" = "av1" ] || _fixed+=("${newargs[$idx]}" "$_cdn_fam")
+                                continue ;;
+                        esac
+                    fi
+                    _fixed+=("${newargs[$idx]}")
+                done
+                newargs=("${_fixed[@]}")
+                echo "$(date '+%H:%M:%S') WRAP stale video codec: Plex says ${_src_fam}, file is ${_cdn_fam}" >> "$SPORE_LOG"
+                echo "SPORE-WRAP: stale video codec corrected: ${_src_fam} -> ${_cdn_fam}" >&2
+                _src_fam="$_cdn_fam"
+            fi ;;
+    esac
     _out_fam=$(_codec_family "$_vcodec_post")
 
     # By default copy the source through (the efficient passthrough capable
