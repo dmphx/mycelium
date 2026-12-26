@@ -15,10 +15,10 @@ import request_execution_plans as plans
 import request_plan_refresh as refresh
 from test_request_execution_plans import env, digest
 
-FIXTURE=Path(__file__).parent/'fixtures/destination-fence-model-v34-keep-ready.json'
-FIXTURE_SHA='6845b0e1b96a06ca5740b66550ca8125cf554b1bfd1b6847b678cac84db91158'
-INVENTORY=FIXTURE.with_name('destination-path-inventory-v34-keep-ready.json')
-INVENTORY_SHA='4236e71c17a60b7ee71f0fa3b519b453efd651ab080906667f34c510b126203b'
+FIXTURE=Path(__file__).parent/'fixtures/destination-fence-model-v35-plex-track-decoder.json'
+FIXTURE_SHA='1c62cc3f3b3bb1931b585e0be4612dd787d3f1323bde185b7f6d2df17afe5760'
+INVENTORY=FIXTURE.with_name('destination-path-inventory-v35-plex-track-decoder.json')
+INVENTORY_SHA='6eb6945062d4ebb5d2efcadbcd3eed72d1b7cfe0bc2c9402945e1521913c3fad'
 MODEL=json.loads(FIXTURE.read_text())
 MEMBERS=[(kind,member) for kind in ('writer','reader') for member in MODEL[kind+'s']]
 
@@ -875,7 +875,7 @@ def test_v33_repins_only_the_release_swap_log_line():
 
 def test_v34_adds_only_the_keep_ready_job():
     parent=INVENTORY.with_name('destination-path-inventory-v33-release-swap-log.json')
-    before=json.loads(parent.read_bytes());current=json.loads(INVENTORY.read_bytes())
+    before=json.loads(parent.read_bytes());current=json.loads(INVENTORY.with_name('destination-path-inventory-v34-keep-ready.json').read_bytes())
     assert current['parent_inventory_sha256']==hashlib.sha256(parent.read_bytes()).hexdigest()
     assert current['added_audited_paths']==['keep_ready.py']
     assert {x['path'] for x in current['reviewed_source_changes']}=={'app.py','catbox.py','config.py','db.py','keep_ready.py','metrics_prom.py','settings.py','torbox.py'}
@@ -883,4 +883,14 @@ def test_v34_adds_only_the_keep_ready_job():
     strip=lambda calls:[(x['path'],x['function'],x['call']) for x in calls]
     assert strip(current['static_sink_calls'])==strip(before['static_sink_calls'])
     for key in ['omitted_runtime_domains','required_before_live_authority','runtime_completeness','source_search_is_completeness_proof','model_qualification_only']:
+        assert current[key]==before[key]
+
+
+def test_v35_repins_only_the_transcoder_wrapper():
+    parent=INVENTORY.with_name('destination-path-inventory-v34-keep-ready.json')
+    before=json.loads(parent.read_bytes());current=json.loads(INVENTORY.read_bytes())
+    assert current['parent_inventory_sha256']==hashlib.sha256(parent.read_bytes()).hexdigest()
+    assert current['added_audited_paths']==[]
+    assert {x['path'] for x in current['reviewed_source_changes']}=={'spore/plex_transcoder_wrapper.sh'}
+    for key in ['audited_python_files','static_sink_calls','omitted_runtime_domains','required_before_live_authority','runtime_completeness','source_search_is_completeness_proof','model_qualification_only']:
         assert current[key]==before[key]

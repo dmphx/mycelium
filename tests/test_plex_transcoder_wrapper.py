@@ -34,7 +34,8 @@ printf '%s\\0' "${{newargs[@]}}"
     return result.stdout.rstrip(b"\0").decode().split("\0")
 
 
-def _run_wrapper(tmp_path: Path, args: list[str], audio_codec: str | None) -> list[str]:
+def _run_wrapper(tmp_path: Path, args: list[str], audio_codec: str | None,
+                 video_codec: str | None = None) -> list[str]:
     fake_transcoder = tmp_path / "fake-transcoder"
     fake_transcoder.write_text("#!/bin/bash\nprintf '%s\\0' \"$@\"\n")
     fake_transcoder.chmod(0o755)
@@ -44,6 +45,7 @@ def _run_wrapper(tmp_path: Path, args: list[str], audio_codec: str | None) -> li
     if audio_codec is not None:
         stub.with_suffix(".minfo").write_text(
             f"token=12345678abcdef00\ncdn_audio_codec={audio_codec}\n"
+            + (f"cdn_video_codec={video_codec}\n" if video_codec else "")
         )
 
     source = WRAPPER.read_text()
@@ -283,3 +285,76 @@ def test_non_spore_maps_are_untouched(tmp_path):
     args = ["-i", "fixture.mkv", "-map", "0:0", "-codec:0", "copy",
             "-map", "0:1", "-codec:1", "copy", "-map", "0:2", "chunk-%05d"]
     assert _map_values(_run_wrapper(tmp_path, args, audio_codec=None)) == ["0:0", "0:1", "0:2"]
+
+
+def _input_options(args: list[str]) -> list[tuple[str, str]]:
+    before = args[: args.index("-i")]
+    return [(before[i], before[i + 1]) for i in range(len(before) - 1)
+            if before[i].startswith(("-codec:", "-eae_prefix:"))]
+
+
+def _play(track: int, hint: str | None, output: str, video: str = "h264", video_out: str = "h264_vaapi") -> list[str]:
+    args = ["-codec:0", video]
+    if hint:
+        args += [f"-codec:{track}", hint]
+        if hint.endswith("_eae"):
+            args += [f"-eae_prefix:{track}", "fixture_"]
+    args += ["-i", "fixture.mkv", "-filter_complex", "[0:0]scale=w=1920:h=1080[2]",
+             "-map", "[2]", "-codec:0", video_out]
+    if output == "copy":
+        return args + ["-map", f"0:{track}", "-codec:1", "copy", "chunk-%05d"]
+    return args + ["-filter_complex", f"[0:{track}] aresample=async=1[3]",
+                   "-map", "[3]", "-codec:1", output, "chunk-%05d"]
+
+
+def test_second_track_keeps_its_own_decoder_when_first_track_differs(tmp_path):
+    # First track AC3, chosen second track EAC3: forcing AC3 on it gives no sound.
+    transformed = _run_wrapper(tmp_path, _play(2, "eac3_eae", "libopus"), "ac3", "h264")
+    assert _input_options(transformed) == [
+        ("-codec:0", "h264"), ("-codec:2", "eac3_eae"), ("-eae_prefix:2", "fixture_")]
+
+
+def test_first_track_still_uses_the_probed_codec(tmp_path):
+    transformed = _run_wrapper(tmp_path, _play(1, "eac3_eae", "libopus"), "ac3", "h264")
+    assert _input_options(transformed) == [("-codec:0", "h264"), ("-codec:1", "ac3")]
+
+
+@pytest.mark.parametrize("track", [1, 2])
+def test_eac3_file_keeps_plex_hint_on_every_track(tmp_path, track):
+    transformed = _run_wrapper(tmp_path, _play(track, "eac3_eae", "libopus"), "eac3", "h264")
+    assert (f"-codec:{track}", "eac3_eae") in _input_options(transformed)
+    assert (f"-eae_prefix:{track}", "fixture_") in _input_options(transformed)
+
+
+def test_copied_second_track_is_never_labelled_with_the_first_tracks_codec(tmp_path):
+    transformed = _run_wrapper(tmp_path, _play(2, "eac3_eae", "copy"), "ac3", "h264")
+    assert _input_options(transformed) == [("-codec:0", "h264"), ("-codec:2", "eac3")]
+
+
+@pytest.mark.parametrize("hint", ["-codec:0", "-codec:#0x01", "-codec:#0x1"])
+def test_stale_h264_hint_on_hevc_file_is_corrected_and_transcoded(tmp_path, hint):
+    args = _play(1, "eac3_eae", "libopus")
+    args[0] = hint
+    transformed = _run_wrapper(tmp_path, args, "eac3", "hevc")
+    assert (hint, "hevc") in _input_options(transformed)
+    after = transformed[transformed.index("-i"):]
+    assert after[after.index("-codec:0") + 1] == "h264_vaapi"
+    assert "[0:0]scale=w=1920:h=1080[2]" in after
+
+
+def test_stale_hint_with_copied_video_gets_the_real_codec(tmp_path):
+    transformed = _run_wrapper(tmp_path, _play(1, "eac3_eae", "libopus", video_out="copy"), "eac3", "hevc")
+    assert ("-codec:0", "hevc") in _input_options(transformed)
+
+
+def test_av1_file_lets_the_transcoder_choose_its_decoder(tmp_path):
+    transformed = _run_wrapper(tmp_path, _play(1, "eac3_eae", "libopus"), "eac3", "av1")
+    assert [o for o in _input_options(transformed) if o[0] == "-codec:0"] == []
+
+
+@pytest.mark.parametrize("known", [None, "h264", "mpeg4", "?"])
+def test_matching_or_unknown_video_codec_is_copied_as_before(tmp_path, known):
+    transformed = _run_wrapper(tmp_path, _play(1, "eac3_eae", "libopus"), "eac3", known)
+    assert ("-codec:0", "h264") in _input_options(transformed)
+    after = transformed[transformed.index("-i"):]
+    assert after[after.index("-codec:0") + 1] == "copy"

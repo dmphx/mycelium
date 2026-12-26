@@ -18,6 +18,15 @@ All notable changes to Mycelium are documented in this file.
 
 ### Fixed
 
+- Plex played no sound when a viewer chose a later audio track whose format
+  differs from the first one, for example AC3 first and EAC3 second. The
+  transcoder wrapper forced the first track's decoder on every track; now it
+  does so for the first track only
+- Plex showed no picture for a title whose real video is HEVC, AV1 or VP9 while
+  Plex still had the placeholder's H.264 on record. The wrapper now trusts the
+  codec Mycelium found when it probed the file, and lets Plex convert the
+  picture when the player asked for H.264. The first play of a file that was
+  never probed can still fail
 - A title that moves to another release now leaves one log line ("Release swap")
   with its row ID and what was cleared, so the clean-up of the old release's
   metadata can be checked afterwards
