@@ -1081,6 +1081,8 @@ def _remove_strm(item: dict) -> None:
         if os.path.exists(strm_path):
             os.remove(strm_path)
             log.info("Catbox: removed dead .strm %s", strm_path)
+            import media_servers
+            media_servers.mark_deleted(strm_path)
     except Exception as exc:
         log.warning("Catbox: could not remove .strm %s: %s", strm_path, exc)
 

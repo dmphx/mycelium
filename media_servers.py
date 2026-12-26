@@ -110,6 +110,23 @@ def mark_removed(strm_path):
     _enqueue(strm_path, "remove")
 
 
+def mark_deleted(strm_path):
+    """Tell Jellyfin that one episode's .strm is gone. Never raises.
+
+    Only an episode, and only Jellyfin:
+      - For a path it does not know, Jellyfin refreshes the nearest parent it does
+        know. A film's folder is such a path, so a notice for one film refreshes the
+        whole film library. A deleted film is left to Jellyfin's daily scan.
+      - Plex's queue holds every removal in a show that still has episodes, for a
+        person to look at. mark_removed() is for callers that want that."""
+    try:
+        info = _top_folder(strm_path)
+        if info and info[0] == "series":
+            _enqueue(strm_path, "deleted")
+    except Exception as exc:
+        log.warning("Notice for a deleted episode failed: %s", type(exc).__name__)
+
+
 def request_reanalyze(strm_path):
     """Queue a Plex re-analyze (and Jellyfin refresh) for an item whose media
     changed on disk, e.g. a Spore stub rewritten with a corrected codec.
@@ -196,11 +213,16 @@ def _flush():
     if not batch:
         return
     # Jellyfin is a single batched POST -- fire it up front so the Plex scan
-    # pacing below never delays it.
-    _scan_jellyfin([{"Path": "%s/%s/%s" % (JF_LIBRARY_ROOT, kind, folder),
-                     "UpdateType": ("Deleted" if mode == "remove" else
-                                    "Modified" if mode == "analyze" else "Created")}
-                    for kind, folder, mode in batch])
+    # pacing below never delays it. A show that is gone altogether would make it
+    # refresh the whole series library, so that is left to its daily scan.
+    updates = [{"Path": "%s/%s/%s" % (JF_LIBRARY_ROOT, kind, folder),
+                "UpdateType": ("Deleted" if mode in ("remove", "deleted") else
+                               "Modified" if mode == "analyze" else "Created")}
+               for kind, folder, mode in batch
+               if mode != "deleted" or (Path(MEDIA_PATH) / kind / folder.split("/")[0]).is_dir()]
+    if updates:
+        _scan_jellyfin(updates)
+    batch = [entry for entry in batch if entry[2] != "deleted"]
     # Every Plex operation goes to the host consumer, which guards the folder
     # before scanning and paces its own Scanner runs.
     plex_queue_requests = []

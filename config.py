@@ -276,6 +276,9 @@ MERGE_VERSIONS_INTERVAL_HOURS = _env_int("MERGE_VERSIONS_INTERVAL_HOURS", 6)
 # then enforce a cooldown so scans fire no more often than the minimum interval.
 JELLYFIN_REFRESH_DEBOUNCE_SEC = _env_int("JELLYFIN_REFRESH_DEBOUNCE_SEC", 30)
 JELLYFIN_REFRESH_MIN_INTERVAL_SEC = _env_int("JELLYFIN_REFRESH_MIN_INTERVAL_SEC", 300)
+# Turn the full-library scans off when Jellyfin's own daily schedule does them. New titles
+# and deleted episodes are announced one folder at a time either way (media_servers.py).
+JELLYFIN_FULL_REFRESH_ENABLED = _env("JELLYFIN_FULL_REFRESH_ENABLED", "true").lower() in ("1", "true", "yes")
 
 # Cleanup/repair scan every N hours (0 disables).
 CLEANUP_INTERVAL_HOURS = _env_int("CLEANUP_INTERVAL_HOURS", 24)

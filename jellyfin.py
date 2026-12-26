@@ -91,9 +91,13 @@ def refresh_library(timeout: int = 30) -> bool:
 
     Rapid successive calls are coalesced into a single /Library/Refresh by a
     background worker, and scans fire no more often than
-    JELLYFIN_REFRESH_MIN_INTERVAL_SEC. Returns True once the request is queued.
+    JELLYFIN_REFRESH_MIN_INTERVAL_SEC. Returns True once the request is queued,
+    False when JELLYFIN_FULL_REFRESH_ENABLED leaves the full scan to Jellyfin.
     The timeout arg is kept for API compatibility (the worker uses its own).
     """
+    if not getattr(config, "JELLYFIN_FULL_REFRESH_ENABLED", True):
+        log.debug("Jellyfin library refresh left to Jellyfin's own schedule")
+        return False
     _ensure_worker()
     _refresh_event.set()
     log.info("Jellyfin library refresh requested (coalesced)")

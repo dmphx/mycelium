@@ -14,6 +14,7 @@ from pathlib import Path
 
 import db
 import jellyfin
+import media_servers
 import playback_guard
 import settings as _settings
 import strm_generator
@@ -311,6 +312,7 @@ def run_pack_consolidation() -> int:
             for s in strms:
                 try:
                     s.unlink()
+                    media_servers.mark_deleted(s)
                 except Exception:
                     pass
             db.log_activity("consolidated", f"{title} S{season:02d}",

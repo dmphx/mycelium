@@ -25,6 +25,11 @@ All notable changes to Mycelium are documented in this file.
   Until Plex has shown that such a call is finished, the enrichment job does not
   start a batch (status `deferred-format-call`) and no other title is sent, unless
   a day has passed
+- `JELLYFIN_FULL_REFRESH_ENABLED` (on by default) can turn off the full Jellyfin
+  scans Mycelium asks for, for a Jellyfin that scans by its own daily schedule.
+  An episode whose `.strm` is deleted is now announced to Jellyfin by itself,
+  as new ones already are. A deleted film waits for the next full scan, because
+  Jellyfin answers a notice for one film with a refresh of the whole film library
 
 ### Fixed
 
