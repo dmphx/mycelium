@@ -1,0 +1,221 @@
+"""The notice that makes Plex read one corrected stub again (plex_format.py)."""
+import fcntl
+import time
+import xml.etree.ElementTree as ET
+from types import SimpleNamespace
+
+import pytest
+
+import config
+import enrichment
+import media_servers
+import plex_format
+import spore_metadata
+import strm_generator
+
+STUB = "/mnt/library/movies/Film (2024)/Film (2024).mkv"
+
+
+@pytest.fixture
+def plex(monkeypatch, tmp_path):
+    fake = SimpleNamespace(stored="h264", files=[STUB], playing=[], prefs="never", sent=[], heals=True,
+                           code=200, looked=0, node=0)
+
+    def node(key):
+        fake.node += 1
+        media = "".join(f'<Media videoCodec="{fake.stored}"><Part file="{f}"/></Media>' for f in fake.files)
+        return ET.fromstring(f'<Video ratingKey="{key}">{media}</Video>')
+
+    def request(method, path, **_):
+        if method == "PUT":
+            fake.sent.append(path)
+            if fake.heals and fake.code == 200:
+                fake.stored = "hevc"
+            return SimpleNamespace(status_code=fake.code)
+        assert path == "/status/sessions"
+        rows = "".join(f'<Video ratingKey="{k}"/>' for k in fake.playing)
+        body = f'<MediaContainer size="{len(fake.playing)}">{rows}</MediaContainer>'.encode()
+        return SimpleNamespace(status_code=200, content=body, raise_for_status=lambda: None)
+
+    def resolve(batch):
+        fake.looked += 1
+        return {batch[0]["token"]: {"rating_key": "592"}}, {}
+
+    monkeypatch.setattr(enrichment, "_candidate_node", node)
+    monkeypatch.setattr(enrichment, "_plex_request", request)
+    monkeypatch.setattr(enrichment, "_resolve_batch", resolve)
+    monkeypatch.setattr(enrichment, "_read_preferences",
+                        lambda: {name: fake.prefs for name in enrichment._ANALYSIS_SETTINGS})
+    monkeypatch.setattr(enrichment, "_PROCESS_LOCK_PATH", str(tmp_path / "enrichment.lock"))
+    monkeypatch.setattr(plex_format.db, "get_virtual_item", lambda token: {"token": token}, raising=False)
+    monkeypatch.setattr(config, "PLEX_FORMAT_NOTICE_ENABLED", True)
+    monkeypatch.setattr(config, "PLEX_FORMAT_NOTICE_PER_HOUR", 3)
+    monkeypatch.setattr(media_servers, "PLEX_MOVIE_ROOT", "/mnt/library/movies")
+    monkeypatch.setattr(media_servers, "PLEX_TV_ROOT", "/mnt/library/shows")
+    monkeypatch.setattr(plex_format, "SETTLE_SECONDS", 0.05)
+    monkeypatch.setattr(plex_format.time, "sleep", lambda _s: None)
+    for store in (plex_format._waiting, plex_format._keys, plex_format._sent):
+        store.clear()
+    fake.lock = tmp_path / "enrichment.lock"
+    yield fake
+    for store in (plex_format._waiting, plex_format._keys, plex_format._sent):
+        store.clear()
+
+
+def test_one_call_for_exactly_that_title(plex):
+    assert plex_format.refresh_one("t", "hevc") == "corrected"
+    assert plex.sent == ["/library/metadata/592/analyze"]
+
+
+def test_the_log_names_the_plex_id_and_never_the_token(plex, caplog):
+    caplog.set_level("INFO")
+    plex_format._waiting["secret-token"] = ("hevc", time.monotonic() + 60)
+    plex_format.pass_over_waiting()
+    assert "Plex id 592: corrected" in caplog.text and "secret-token" not in caplog.text
+    assert not plex_format._waiting and not plex_format._keys
+
+
+def test_nothing_is_sent_when_plex_already_knows(plex):
+    plex.stored = "hevc"
+    assert plex_format.refresh_one("t", "hevc") == "already right"
+    assert plex.sent == []
+
+
+@pytest.mark.parametrize("files", [
+    [STUB, "/spore-nfs-media/movies/Film (2024)/Film (2024).mkv"],
+    ["/spore-nfs-media/movies/Film (2024)/Film (2024).mkv"],
+    ["/mnt/library/movies/../real/Film.mkv"], ["/mnt/library/movies2/Film.mkv"], [],
+])
+def test_a_title_with_a_real_file_is_never_analyzed(plex, files):
+    plex.files = files
+    assert plex_format.refresh_one("t", "hevc") == "left alone"
+    assert plex.sent == []
+
+
+@pytest.mark.parametrize("prefs", ["asap", "scheduled", None])
+def test_nothing_is_sent_while_plex_makes_markers(plex, prefs):
+    plex.prefs = prefs
+    assert plex_format.refresh_one("t", "hevc") == "all wait"
+    assert plex.sent == [] and plex.looked == 0
+
+
+def test_nothing_is_sent_while_the_marker_job_works(plex):
+    with open(plex.lock, "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        assert plex_format.refresh_one("t", "hevc") == "all wait"
+    assert plex.sent == [] and plex_format.refresh_one("t", "hevc") == "corrected"
+
+
+def test_the_title_being_played_waits_and_is_looked_up_once(plex):
+    plex.playing = ["592"]
+    plex_format._waiting["t"] = ("hevc", time.monotonic() + 100)
+    plex_format.pass_over_waiting()
+    plex_format.pass_over_waiting()
+    assert plex.sent == [] and "t" in plex_format._waiting and plex.looked == 1
+    plex.playing = ["77"]
+    plex_format.pass_over_waiting()
+    assert len(plex.sent) == 1 and not plex_format._waiting and not plex_format._keys
+
+
+@pytest.mark.parametrize("reason", ["played", "markers", "right"])
+def test_a_title_that_only_waits_never_takes_the_marker_jobs_lock(plex, monkeypatch, reason):
+    """The enrichment job skips a whole run when it meets the lock."""
+    plex.playing = ["592"] if reason == "played" else []
+    plex.prefs = "asap" if reason == "markers" else "never"
+    plex.stored = "hevc" if reason == "right" else "h264"
+    monkeypatch.setattr(plex_format.fcntl, "flock", lambda *_: pytest.fail("lock taken"))
+    expected = {"played": "wait", "markers": "all wait", "right": "already right"}[reason]
+    assert plex_format.refresh_one("t", "hevc") == expected
+    assert plex.sent == [] and not plex.lock.exists()
+
+
+@pytest.mark.parametrize("change, outcome", [
+    ({"playing": ["592"]}, "wait"), ({"prefs": "asap"}, "all wait"), ({"stored": "hevc"}, "already right"),
+    ({"files": ["/spore-nfs-media/movies/Film (2024)/Film (2024).mkv"]}, "left alone"),
+])
+def test_everything_is_looked_at_again_under_the_lock(plex, monkeypatch, change, outcome):
+    real = fcntl.flock
+
+    def flock(*args):
+        real(*args)
+        vars(plex).update(change)
+
+    monkeypatch.setattr(plex_format.fcntl, "flock", flock)
+    assert plex_format.refresh_one("t", "hevc") == outcome
+    assert plex.sent == []
+
+
+@pytest.mark.parametrize("probed, notices", [("hevc", 1), ("HEVC", 1), ("vc1", 0), (None, 0)])
+def test_a_format_the_stub_table_does_not_know_is_not_announced(monkeypatch, tmp_path, probed, notices):
+    """The stub then holds a guess, which Plex's answer could never match."""
+    told = []
+    monkeypatch.setattr(plex_format, "notice", lambda token, video_format: told.append(video_format))
+    monkeypatch.setattr(media_servers, "request_reanalyze", lambda _path: None)
+    monkeypatch.setattr(spore_metadata, "assert_current", lambda _token: None)
+    strm = tmp_path / "Film (2024).strm"
+    stub = tmp_path / "Film (2024).mkv"
+    stub.write_bytes(strm_generator.make_stub_mkv("Film", "1080p", codec_id="V_MPEG4/ISO/AVC"))
+    monkeypatch.setattr(strm_generator, "_spore_stub_dir", lambda _path: tmp_path)
+    monkeypatch.setattr(strm_generator, "update_nfo_streamdetails", lambda *_: None)
+    monkeypatch.setattr(strm_generator.db, "get_virtual_item",
+                        lambda _token: {"strm_path": str(strm), "title": "Film", "quality": "2160p"})
+    assert strm_generator.update_stub_from_probe("t", [], [], video_codec=probed) is True
+    assert b"V_MPEGH/ISO/HEVC" in stub.read_bytes()     # corrected or guessed: the format did change
+    assert len(told) == notices
+
+
+def test_a_title_that_waits_too_long_is_dropped(plex):
+    plex.playing = ["592"]
+    plex_format._waiting["t"] = ("hevc", time.monotonic() - 1)
+    plex_format.pass_over_waiting()
+    assert plex.sent == [] and not plex_format._waiting
+
+
+def test_a_refused_call_is_not_repeated(plex):
+    plex.code = 500
+    plex_format._waiting["t"] = ("hevc", time.monotonic() + 100)
+    plex_format.pass_over_waiting()
+    assert len(plex.sent) == 1 and not plex_format._waiting
+
+
+def test_a_title_that_stays_wrong_is_not_asked_again(plex):
+    plex.heals = False
+    plex_format._waiting["t"] = ("hevc", time.monotonic() + 100)
+    plex_format.pass_over_waiting()
+    plex_format.pass_over_waiting()
+    assert len(plex.sent) == 1
+
+
+def test_at_most_so_many_calls_an_hour(plex):
+    plex.heals = False
+    outcomes = [plex_format.refresh_one(str(n), "hevc") for n in range(5)]
+    assert outcomes == ["still wrong"] * 3 + ["left alone"] * 2 and len(plex.sent) == 3
+    plex_format._sent[0] -= 3601
+    assert plex_format.refresh_one("x", "hevc") == "still wrong"
+
+
+def test_an_unreadable_session_list_sends_nothing(plex, monkeypatch):
+    real = enrichment._plex_request
+    monkeypatch.setattr(enrichment, "_plex_request", lambda m, p, **k: (
+        SimpleNamespace(status_code=200, content=b'<MediaContainer size="1"/>', raise_for_status=lambda: None)
+        if p == "/status/sessions" else real(m, p, **k)))
+    plex_format._waiting["t"] = ("hevc", time.monotonic() + 100)
+    plex_format.pass_over_waiting()
+    assert plex.sent == []
+
+
+def test_the_queue_works_through_its_own_thread(plex):
+    assert plex_format.notice("t", "HEVC") is True
+    end = time.monotonic() + 5
+    while (plex_format._waiting or not plex.sent) and time.monotonic() < end:
+        time.monotonic()
+    assert plex.sent == ["/library/metadata/592/analyze"]
+
+
+def test_off_by_default_and_the_queue_has_a_limit(plex, monkeypatch):
+    monkeypatch.setattr(plex_format.threading.Thread, "start", lambda self: None)
+    monkeypatch.setattr(plex_format, "MAX_WAITING", 2)
+    assert [plex_format.notice(t, "hevc") for t in ("a", "b", "c", "a")] == [True, True, False, True]
+    assert plex_format.notice("a", None) is False and plex_format.notice("", "hevc") is False
+    monkeypatch.setattr(config, "PLEX_FORMAT_NOTICE_ENABLED", False)
+    assert plex_format.notice("a", "hevc") is False

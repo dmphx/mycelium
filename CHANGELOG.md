@@ -15,6 +15,13 @@ All notable changes to Mycelium are documented in this file.
   and deletes nothing itself, and waits while somebody watches. Turned off, the Catbox
   clean-up releases the titles again. `mycelium_keep_ready_*` metrics count
   listed, ready, added, held and refused titles
+- `PLEX_FORMAT_NOTICE_ENABLED` (off by default) asks Plex to analyze a title at
+  once when the video format of its stub was corrected. Until now Plex could keep
+  the old format for good: it takes over the new stub's size and hash without
+  reading its format, and later folder scans see nothing changed. One title at a
+  time, at most
+  `PLEX_FORMAT_NOTICE_PER_HOUR` (30), never a title with a part outside the stub
+  libraries, never while it is being played or while Plex makes markers
 
 ### Fixed
 

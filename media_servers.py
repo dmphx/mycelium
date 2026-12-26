@@ -119,12 +119,17 @@ def request_reanalyze(strm_path):
     the analyze operation distinct so the host-side consumer runs Plex Media
     Scanner analysis instead of a plain refresh.
 
-    Analyze is OFF by default. The transcoder wrapper rewrites every read of a
-    stub to /spore-stream/<token>, so analysis streams the real file from the
-    debrid CDN, and the consumer analyzes a whole season directory: one corrected
-    stub pulls every episode of that season. On 2026-09-15 that sweep rate
-    limited the TorBox API (429) until playback itself failed for everyone. The
-    plain scan queued instead still picks up the rewritten stub."""
+    Analyze is OFF by default. The host-side consumer analyzes a whole season
+    directory, with whatever marker, preview and chapter work Plex has switched
+    on, and that work reads through the transcoder wrapper, which streams the
+    real file from the debrid CDN. On 2026-09-15 that sweep rate limited the
+    TorBox API (429) until playback itself failed for everyone.
+
+    The plain scan queued instead is for Jellyfin and for new files. It does NOT
+    correct the format Plex has stored: when the title is opened, Plex takes over
+    the rewritten stub's size and hash without reading its format, and later
+    scans see nothing changed. plex_format.notice() does that job for one title
+    at a time, with Plex's own analysis of the small stub."""
     if not PLEX_ANALYZE_ENABLED:
         log.info(
             "Plex re-analyze suppressed for %s (PLEX_ANALYZE_ENABLED=false); "
