@@ -2375,6 +2375,10 @@ def update_stub_from_probe(token: str, audio_streams: list[dict],
                 import media_servers
                 spore_metadata.assert_current(token)
                 media_servers.request_reanalyze(strm_path)
+                if (video_codec or "").lower() in _FFCODEC_TO_MKV_VIDEO:
+                    # Otherwise the stub holds a guess, which Plex could never match.
+                    import plex_format
+                    plex_format.notice(token, video_codec)
                 log.info("Spore: codec corrected to %s for token=%s; queued Plex re-analyze",
                          video_codec or "?", token)
             except Exception as _ms_exc:

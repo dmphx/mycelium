@@ -460,6 +460,12 @@ ENRICHMENT_ANALYZE_TIMEOUT_SECONDS = max(
     60, _env_int("ENRICHMENT_ANALYZE_TIMEOUT_SECONDS", 1800)
 )
 
+# When a stub's video format is corrected, ask Plex to analyze that one title at once;
+# a folder scan would not read the format again. Needs PLEX_URL and PLEX_TOKEN. Titles
+# with a part outside the stub libraries are never analyzed.
+PLEX_FORMAT_NOTICE_ENABLED = _env("PLEX_FORMAT_NOTICE_ENABLED", "false").lower() in ("1", "true", "yes")
+PLEX_FORMAT_NOTICE_PER_HOUR = min(120, max(1, _env_int("PLEX_FORMAT_NOTICE_PER_HOUR", 30)))
+
 # Durable targeted Plex scan spool. Legacy keeps compatibility with existing
 # host drainers until they are upgraded to the versioned JSON contract.
 PLEX_SCAN_QUEUE_MODE = _env("PLEX_SCAN_QUEUE_MODE", "legacy").lower()
