@@ -17,6 +17,7 @@ jellyfin = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(jellyfin)
 
 KEY = "0123456789abcdef-made-up"
+USER = "11111111111141118111111111111111"
 WANT = f'MediaBrowser Token="{KEY}"'
 VALUES = {"JELLYFIN_URL": "http://jellyfin.invalid", "JELLYFIN_API_KEY": KEY}
 
@@ -29,7 +30,10 @@ def sent(monkeypatch):
     def answer(method):
         def request(url, headers=None, **kwargs):
             calls.append((method, url, dict(headers or {})))
-            data = [] if url.endswith("/ScheduledTasks") else {"Items": [{"Id": "1", "Name": "Film", "Type": "Movie"}] * 2}
+            if url.endswith("/Users"):
+                data = [{"Id": USER, "Policy": {"IsDisabled": False}}]
+            else:
+                data = [] if url.endswith("/ScheduledTasks") else {"Items": [{"Id": "1", "Name": "Film", "Type": "Movie"}] * 2}
             return SimpleNamespace(status_code=200, ok=True, text="", json=lambda: data, raise_for_status=lambda: None,
                                    headers={"content-type": "application/json"}, elapsed=None)
         return request
@@ -64,7 +68,7 @@ def _check(calls, *paths):
     (lambda: jellyfin.merge_duplicate_versions(), ["/Items", "/Videos/MergeVersions"]),
     (lambda: jellyfin.refresh_missing_images(), ["/Items"]),
     (lambda: media_servers._scan_jellyfin([{"Path": "/x", "UpdateType": "Created"}]), ["/Library/Media/Updated"]),
-    (lambda: continue_watching._jellyfin_resume_items(), ["/Users/Me/Items/Resume"]),
+    (lambda: continue_watching._jellyfin_resume_items(), ["/Users", f"/Users/{USER}/Items/Resume"]),
 ])
 def test_caller_sends_the_current_header(sent, call, paths):
     call()

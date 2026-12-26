@@ -15,10 +15,10 @@ import request_execution_plans as plans
 import request_plan_refresh as refresh
 from test_request_execution_plans import env, digest
 
-FIXTURE=Path(__file__).parent/'fixtures/destination-fence-model-v43-format-playback-check.json'
-FIXTURE_SHA='09b73af9a4586e8f76a6f62fc505fd539e56d4f1456186be05fb663f5f4d22bc'
-INVENTORY=FIXTURE.with_name('destination-path-inventory-v43-format-playback-check.json')
-INVENTORY_SHA='6629b5dc48e3768ec445796b38a63da99e69a09582781d1e3987a61fa33df43b'
+FIXTURE=Path(__file__).parent/'fixtures/destination-fence-model-v44-continue-watching-users.json'
+FIXTURE_SHA='bd6f7f60beadc124a6dfe13af365f20b88a92e2875aca399fb6e4c49406f3f9b'
+INVENTORY=FIXTURE.with_name('destination-path-inventory-v44-continue-watching-users.json')
+INVENTORY_SHA='731a43021e410780eb84005ee366d65d8f61ead67c5ebcd40673dd19d0819533'
 MODEL=json.loads(FIXTURE.read_text())
 MEMBERS=[(kind,member) for kind in ('writer','reader') for member in MODEL[kind+'s']]
 
@@ -1004,7 +1004,7 @@ def test_v42_repins_only_the_log_mask():
 
 def test_next_inventory_repins_only_format_notice():
     parent=INVENTORY.with_name('destination-path-inventory-v42-quoted-token-mask.json')
-    before=json.loads(parent.read_bytes()); current=json.loads(INVENTORY.read_bytes())
+    before=json.loads(parent.read_bytes()); current=json.loads(INVENTORY.with_name('destination-path-inventory-v43-format-playback-check.json').read_bytes())
     assert current['parent_inventory_sha256']==hashlib.sha256(parent.read_bytes()).hexdigest()
     assert not current['added_audited_paths'] and not current['removed_audited_paths']
     pins=lambda inv:{x['path']:x['sha256'] for x in inv['audited_python_files']}
@@ -1015,6 +1015,24 @@ def test_next_inventory_repins_only_format_notice():
     assert current['runtime_completeness']==before['runtime_completeness']=='UNPROVED'
     assert current['source_search_is_completeness_proof'] is False
     assert current['private_review_sha256']=='99ceae838eb8ad12ae41c8f69c66e28cb3e277fc2bf07207c6cae4186abd9929'
+    assert current['omitted_runtime_domains'] and current['required_before_live_authority']
+    assert all(not e['runtime_fenced'] for e in current['writer_groups'])
+    assert all(not e['runtime_authority_complete'] for e in current['reader_domains'])
+
+
+def test_next_inventory_repins_only_continue_watching():
+    parent=INVENTORY.with_name('destination-path-inventory-v43-format-playback-check.json')
+    before=json.loads(parent.read_bytes()); current=json.loads(INVENTORY.read_bytes())
+    assert current['parent_inventory_sha256']==hashlib.sha256(parent.read_bytes()).hexdigest()
+    assert not current['added_audited_paths'] and not current['removed_audited_paths']
+    pins=lambda inv:{x['path']:x['sha256'] for x in inv['audited_python_files']}
+    assert {p for p in pins(current) if pins(before).get(p)!=pins(current)[p]}=={'continue_watching.py'}
+    assert {x['path'] for x in current['reviewed_source_changes']}=={'continue_watching.py'}
+    strip=lambda cs:sorted((a['path'],a['function'],a['call']) for a in cs)
+    assert strip(current['static_sink_calls'])==strip(before['static_sink_calls'])
+    assert current['runtime_completeness']==before['runtime_completeness']=='UNPROVED'
+    assert current['source_search_is_completeness_proof'] is False
+    assert current['private_review_sha256']=='d3db92cb77ceb59959ae2b041a4bad0c29c732aa3620233f1f6d330832ef02cc'
     assert current['omitted_runtime_domains'] and current['required_before_live_authority']
     assert all(not e['runtime_fenced'] for e in current['writer_groups'])
     assert all(not e['runtime_authority_complete'] for e in current['reader_domains'])
