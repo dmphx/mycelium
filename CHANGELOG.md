@@ -62,6 +62,8 @@ All notable changes to Mycelium are documented in this file.
 - Log masking now also covers addresses that carry their credential in the path:
   bot and webhook calls and the settings part of a Stremio addon address. The
   notification test returns the masked text too
+- `.env.example` lists the settings for Prowlarr, MediaFusion, the TorBox
+  webhook secret and the start without a sign-in
 - A title that moves to another release now leaves one log line ("Release swap")
   with its row ID and what was cleared, so the clean-up of the old release's
   metadata can be checked afterwards
