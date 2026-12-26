@@ -306,24 +306,6 @@ def test_multi_episode_file_is_not_single_episode_proof(proof_inputs, tag):
     file['name'] = file['name'].replace('S21E1063', tag)
     assert module.prove_file(stream(), {'files': [file]}, **kwargs)[0] is None
 
-@pytest.mark.parametrize('cached', ['unbound', 'bound', 'changed_item'])
-def test_spore_cache_fast_path_requires_current_proof(proof_inputs, monkeypatch, cached):
-    import catbox, spore_server
-    module, kwargs, file = proof_inputs
-    proof, _ = module.prove_file(stream(), {'files': [file]}, **kwargs)
-    item = dict(token='spore-proof', info_hash='a'*40, imdb_id='tt0388629', season=21,
-                episode=1063, media_type='series', episode_file_proof=json.dumps(proof))
-    monkeypatch.setattr(catbox.db, 'get_virtual_item', lambda *a: item)
-    binding = module.item_binding(item)
-    catbox._cache_put(item['token'], 'https://cdn.invalid/proved',
-                      None if cached == 'unbound' else binding)
-    if cached == 'changed_item': item['episode'] = 106
-    fallback = Mock(return_value=None)
-    monkeypatch.setattr(catbox, 'materialize', fallback)
-    value = spore_server._get_cdn_url(item['token'])
-    assert value == ('https://cdn.invalid/proved' if cached == 'bound' else None)
-
-
 @pytest.mark.parametrize('route', ['cache', 'probe'])
 @pytest.mark.parametrize('changed', [False, True])
 def test_both_background_preload_routes_use_exact_proof(proof_inputs, monkeypatch, route, changed):

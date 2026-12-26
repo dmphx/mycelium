@@ -31,6 +31,12 @@ All notable changes to Mycelium are documented in this file.
   as new ones already are. A deleted film waits for the next full scan, because
   Jellyfin answers a notice for one film with a refresh of the whole film library
 
+### Removed
+
+- The byte server on port 8089 and the preload library for Plex that used it.
+  Nothing starts or loads them; Plex plays through the NFS export and the
+  transcoder wrapper. `docker-compose.yml` no longer publishes port 8089
+
 ### Fixed
 
 - Plex played no sound when a viewer chose a later audio track whose format
