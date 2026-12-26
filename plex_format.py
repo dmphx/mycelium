@@ -5,12 +5,14 @@ known. When the title is opened next, Plex takes over the new stub's size and ha
 does not read its format, and later folder scans see nothing changed. So Plex keeps the
 old format, and players get the wrong stream. This asks Plex to analyze that one title.
 
-An analyze call may only ever read a stub. So it is not sent when
+A call is withheld when the last available checks show that
   - a part of the title lies outside the stub libraries,
   - Plex is set to make markers or preview pictures, or the enrichment job runs
     (it puts real files in the place of stubs),
   - the title is being played at that moment.
-The last two are tried again every few seconds, for up to four hours.
+The last two are tried again every few seconds, for up to four hours. Session reads
+are not a fence: a play can start and stop between checks, so a quiet result is not
+proof that playback and analysis did not overlap.
 
 Plex answers the call at once and may do the work much later. So the call is written into
 the enrichment job's lock file before it is sent, and stays there until Plex has shown
@@ -114,7 +116,10 @@ def _playing() -> set[str]:
     root = enrichment.ET.fromstring(response.content)
     if root.tag != "MediaContainer" or int(root.get("size", "-1")) != len(root):
         raise RuntimeError("unexpected session list")
-    return {str(node.get("ratingKey")) for node in root}
+    keys = [node.get("ratingKey") for node in root]
+    if any(not key or not key.isascii() or not key.isdigit() for key in keys):
+        raise RuntimeError("unidentifiable session")
+    return set(keys)
 
 
 def _may_send() -> bool:
@@ -196,6 +201,14 @@ def settle(lock, seconds: float) -> str:
         time.sleep(2)
 
 
+def _playback_unclear(key: str) -> bool:
+    """After a call, missing session evidence must not become a success."""
+    try:
+        return key in _playing()
+    except Exception:
+        return True
+
+
 def refresh_one(token: str, video_format: str) -> str:
     """One title: "corrected", "already right", "still wrong", "unclear", "left alone",
     "wait", or "all wait" when the reason holds for every title."""
@@ -217,13 +230,20 @@ def refresh_one(token: str, video_format: str) -> str:
         if outcome:
             return outcome
         key = _keys[token]
+        # A separate session check cannot fence playback, but it narrows the window.
+        if key in _playing():
+            return "wait"
         lock.write(f"{key} {video_format} {int(time.time())}\n")
         lock.flush()
         os.fsync(lock.fileno())
         _sent.append(time.monotonic())
         response = enrichment._plex_request("PUT", f"/library/metadata/{key}/analyze")
+        played = _playback_unclear(key)
         if response.status_code != 200:
             if response.status_code < 500:      # refused; anything else may still be done
                 lock.truncate(0)
             raise RuntimeError(f"HTTP {response.status_code}")
-        return settle(lock, SETTLE_SECONDS)
+        outcome = settle(lock, SETTLE_SECONDS)
+        if played or (outcome == "corrected" and _playback_unclear(key)):
+            return "unclear"
+        return outcome
