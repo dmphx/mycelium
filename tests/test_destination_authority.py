@@ -15,10 +15,10 @@ import request_execution_plans as plans
 import request_plan_refresh as refresh
 from test_request_execution_plans import env, digest
 
-FIXTURE=Path(__file__).parent/'fixtures/destination-fence-model-v41-jellyfin-auth-header.json'
-FIXTURE_SHA='685263a47e80b452cfa16266977ea25b48d787fcd28058d8e7a44f96a7a52992'
-INVENTORY=FIXTURE.with_name('destination-path-inventory-v41-jellyfin-auth-header.json')
-INVENTORY_SHA='3e77d7d41136c1a1c32203a984d56152848f855aa394f7d19c652c2be21f445d'
+FIXTURE=Path(__file__).parent/'fixtures/destination-fence-model-v42-quoted-token-mask.json'
+FIXTURE_SHA='6556d83d6f084bf9418d396b93620874e3f49d63992938c7b2c4a477b2955433'
+INVENTORY=FIXTURE.with_name('destination-path-inventory-v42-quoted-token-mask.json')
+INVENTORY_SHA='45b0a38d3e05630f60cfc4ffccaa8e97d460c5c635e00bab94776820ce4ac408'
 MODEL=json.loads(FIXTURE.read_text())
 MEMBERS=[(kind,member) for kind in ('writer','reader') for member in MODEL[kind+'s']]
 
@@ -974,10 +974,25 @@ def test_v40_removes_only_the_unused_byte_server():
 
 def test_v41_repins_only_the_jellyfin_header():
     parent=INVENTORY.with_name('destination-path-inventory-v40-byte-server-removed.json')
-    before=json.loads(parent.read_bytes());current=json.loads(INVENTORY.read_bytes())
+    before=json.loads(parent.read_bytes());current=json.loads(INVENTORY.with_name('destination-path-inventory-v41-jellyfin-auth-header.json').read_bytes())
     assert current['parent_inventory_sha256']==hashlib.sha256(parent.read_bytes()).hexdigest()
     assert current['added_audited_paths']==[]
     changed={'app.py','continue_watching.py','health.py','jellyfin.py','media_servers.py'}
+    assert {x['path'] for x in current['reviewed_source_changes']}==changed
+    pins=lambda inventory:{x['path']:x['sha256'] for x in inventory['audited_python_files']}
+    assert {p for p in pins(current) if pins(before).get(p)!=pins(current)[p]}==changed
+    strip=lambda calls:sorted((x['path'],x['function'],x['call']) for x in calls)
+    assert strip(current['static_sink_calls'])==strip(before['static_sink_calls'])
+    for key in ['omitted_runtime_domains','required_before_live_authority','runtime_completeness','source_search_is_completeness_proof','model_qualification_only']:
+        assert current[key]==before[key]
+
+
+def test_v42_repins_only_the_log_mask():
+    parent=INVENTORY.with_name('destination-path-inventory-v41-jellyfin-auth-header.json')
+    before=json.loads(parent.read_bytes());current=json.loads(INVENTORY.read_bytes())
+    assert current['parent_inventory_sha256']==hashlib.sha256(parent.read_bytes()).hexdigest()
+    assert current['added_audited_paths']==[]
+    changed={'redact.py'}
     assert {x['path'] for x in current['reviewed_source_changes']}==changed
     pins=lambda inventory:{x['path']:x['sha256'] for x in inventory['audited_python_files']}
     assert {p for p in pins(current) if pins(before).get(p)!=pins(current)[p]}==changed
