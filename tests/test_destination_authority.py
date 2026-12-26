@@ -15,10 +15,10 @@ import request_execution_plans as plans
 import request_plan_refresh as refresh
 from test_request_execution_plans import env, digest
 
-FIXTURE=Path(__file__).parent/'fixtures/destination-fence-model-v35-plex-track-decoder.json'
-FIXTURE_SHA='6b90b17cf8c7979d08530794aec9c730a79a15e463d134f41dc18ee5fa4eea80'
-INVENTORY=FIXTURE.with_name('destination-path-inventory-v35-plex-track-decoder.json')
-INVENTORY_SHA='76699ed494d65e3b3294b59fb0ce026bb872f9e4646e4f3126e27a45b44b4c6e'
+FIXTURE=Path(__file__).parent/'fixtures/destination-fence-model-v36-bounded-stream-wait.json'
+FIXTURE_SHA='4eae7d63993ce792084de280f690b86e3986584333d5dcdf366c3e3297a28c53'
+INVENTORY=FIXTURE.with_name('destination-path-inventory-v36-bounded-stream-wait.json')
+INVENTORY_SHA='d759419605c70a048378ca3b423d36fe1ae764ff787e3744753c1bf935e56963'
 MODEL=json.loads(FIXTURE.read_text())
 MEMBERS=[(kind,member) for kind in ('writer','reader') for member in MODEL[kind+'s']]
 
@@ -888,9 +888,24 @@ def test_v34_adds_only_the_keep_ready_job():
 
 def test_v35_repins_only_the_transcoder_wrapper():
     parent=INVENTORY.with_name('destination-path-inventory-v34-keep-ready.json')
-    before=json.loads(parent.read_bytes());current=json.loads(INVENTORY.read_bytes())
+    before=json.loads(parent.read_bytes());current=json.loads(INVENTORY.with_name('destination-path-inventory-v35-plex-track-decoder.json').read_bytes())
     assert current['parent_inventory_sha256']==hashlib.sha256(parent.read_bytes()).hexdigest()
     assert current['added_audited_paths']==[]
     assert {x['path'] for x in current['reviewed_source_changes']}=={'spore/plex_transcoder_wrapper.sh'}
     for key in ['audited_python_files','static_sink_calls','omitted_runtime_domains','required_before_live_authority','runtime_completeness','source_search_is_completeness_proof','model_qualification_only']:
+        assert current[key]==before[key]
+
+
+def test_v36_repins_only_the_stream_wait_limit():
+    parent=INVENTORY.with_name('destination-path-inventory-v35-plex-track-decoder.json')
+    before=json.loads(parent.read_bytes());current=json.loads(INVENTORY.read_bytes())
+    assert current['parent_inventory_sha256']==hashlib.sha256(parent.read_bytes()).hexdigest()
+    assert current['added_audited_paths']==[]
+    changed={'app.py','mp4_faststart.py','spore_readthrough.py'}
+    assert {x['path'] for x in current['reviewed_source_changes']}==changed
+    pins=lambda inventory:{x['path']:x['sha256'] for x in inventory['audited_python_files']}
+    assert {p for p in pins(before) if pins(before)[p]!=pins(current)[p]}==changed
+    strip=lambda calls:sorted((x['path'],x['function'],x['call']) for x in calls)
+    assert strip(current['static_sink_calls'])==strip(before['static_sink_calls'])
+    for key in ['omitted_runtime_domains','required_before_live_authority','runtime_completeness','source_search_is_completeness_proof','model_qualification_only']:
         assert current[key]==before[key]

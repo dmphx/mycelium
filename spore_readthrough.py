@@ -16,6 +16,7 @@ import logging
 import os
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
@@ -41,6 +42,7 @@ class CacheWaitError(Exception):
 
     status = 503
     retry_after = 5
+    own_time_limit = False  # True when only the caller's give_up_at ended it.
 
 
 @dataclass
@@ -48,6 +50,7 @@ class _Flight:
     done: threading.Event = field(default_factory=threading.Event)
     data: bytes | None = None
     error: BaseException | None = None
+    give_up_at: float | None = None
 
 
 _state_lock = threading.Lock()
@@ -129,8 +132,38 @@ def _title_lock(key: str) -> threading.Lock:
         return lock
 
 
+def _time_left(give_up_at: float | None) -> float:
+    if give_up_at is None:
+        return WAIT_TIMEOUT
+    return min(WAIT_TIMEOUT, max(0.0, give_up_at - time.monotonic()))
+
+
+@contextmanager
+def _title_turn(key: str, give_up_at: float | None):
+    """Hold the title's fetch gate, waiting for it no longer than give_up_at."""
+    gate = _title_lock(key)
+    if give_up_at is None:
+        gate.acquire()
+    elif not gate.acquire(timeout=_time_left(give_up_at)):
+        error = CacheWaitError("another fetch of this title took too long")
+        error.own_time_limit = True
+        raise error
+    try:
+        yield
+    finally:
+        gate.release()
+
+
+def _should_take_over(flight: _Flight, give_up_at: float | None) -> bool:
+    """True when the leader stopped only for its own limit and we have longer."""
+    if not getattr(flight.error, "own_time_limit", False) or flight.give_up_at is None:
+        return False
+    return give_up_at is None or give_up_at > flight.give_up_at
+
+
 def _get_block(source_key: str, start: int, end: int,
-               fetcher: Callable[[int, int], bytes]) -> bytes:
+               fetcher: Callable[[int, int], bytes],
+               give_up_at: float | None = None) -> bytes:
     key = _safe_key(source_key)
     expected = end - start + 1
     path = _block_path(key, start)
@@ -141,43 +174,44 @@ def _get_block(source_key: str, start: int, end: int,
             _metric("spore_block_cache_total", "hit")
             return cached
 
-    flight_key = (key, start)
-    with _state_lock:
-        flight = _flights.get(flight_key)
-        if flight is None:
-            flight = _Flight()
-            _flights[flight_key] = flight
-            leader = True
-        else:
-            leader = False
-
-    if not leader:
-        _metric("spore_block_cache_total", "shared")
-        if not _request_slots.acquire(blocking=False):
-            raise CacheWaitError("Spore shared-fetch wait capacity is full")
-        try:
-            if not flight.done.wait(WAIT_TIMEOUT):
-                raise CacheWaitError("shared Spore block fetch timed out")
-            if flight.error is not None:
-                raise flight.error
-            if flight.data is None:
-                raise CacheWaitError("shared Spore block fetch returned no data")
-            return flight.data
-        finally:
-            _request_slots.release()
-
-    _metric("spore_block_cache_total", "miss")
+    # One slot for the whole call: a waiting reader that takes over from a
+    # leader must not lose its place to a new request in between.
     if not _request_slots.acquire(blocking=False):
-        error = CacheWaitError("Spore fetch capacity is full")
-        flight.error = error
-        flight.done.set()
-        with _state_lock:
-            _flights.pop(flight_key, None)
-        raise error
+        raise CacheWaitError("Spore fetch capacity is full")
+    try:
+        wait_until = time.monotonic() + _time_left(give_up_at)
+        flight_key = (key, start)
+        while True:
+            with _state_lock:
+                flight = _flights.get(flight_key)
+                leader = flight is None
+                if leader:
+                    flight = _flights[flight_key] = _Flight(give_up_at=give_up_at)
+            if leader:
+                _metric("spore_block_cache_total", "miss")
+                return _lead(flight, flight_key, path, end, fetcher)
+            _metric("spore_block_cache_total", "shared")
+            if not flight.done.wait(max(0.0, wait_until - time.monotonic())):
+                raise CacheWaitError("shared Spore block fetch timed out")
+            if flight.error is None:
+                if flight.data is None:
+                    raise CacheWaitError("shared Spore block fetch returned no data")
+                return flight.data
+            if not _should_take_over(flight, give_up_at):
+                raise flight.error
+    finally:
+        _request_slots.release()
+
+
+def _lead(flight: _Flight, flight_key: tuple[str, int], path: Path, end: int,
+          fetcher: Callable[[int, int], bytes]) -> bytes:
+    """Fetch the block for everybody who waits on this flight."""
+    key, start = flight_key
+    expected = end - start + 1
     try:
         # Recheck after taking the title gate. A previous block leader may have
         # completed this block while this request waited behind another offset.
-        with _title_lock(key):
+        with _title_turn(key, flight.give_up_at):
             if _enabled:
                 cached = _read_complete(path, expected)
                 if cached is not None:
@@ -205,15 +239,22 @@ def _get_block(source_key: str, start: int, end: int,
         flight.error = exc
         raise
     finally:
-        _request_slots.release()
-        flight.done.set()
+        # Forget the flight before waking the others: whoever takes over must
+        # not find this finished one again.
         with _state_lock:
             _flights.pop(flight_key, None)
+        flight.done.set()
 
 
 def read_range(source_key: str, start: int, end: int, file_size: int,
-               fetcher: Callable[[int, int], bytes]) -> bytes:
-    """Return an inclusive byte range through the shared on-demand cache."""
+               fetcher: Callable[[int, int], bytes],
+               give_up_at: float | None = None) -> bytes:
+    """Return an inclusive byte range through the shared on-demand cache.
+
+    With give_up_at, a time.monotonic() value, waiting for another reader's
+    fetch ends then with CacheWaitError instead of after WAIT_TIMEOUT. A reader
+    with more time never fails because one with less gave up: it takes over.
+    """
     if start < 0 or end < start or file_size <= 0 or end >= file_size:
         raise ValueError(f"invalid Spore cache range {start}-{end}/{file_size}")
 
@@ -222,7 +263,7 @@ def read_range(source_key: str, start: int, end: int, file_size: int,
     while pos <= end:
         block_start = (pos // BLOCK_SIZE) * BLOCK_SIZE
         block_end = min(block_start + BLOCK_SIZE - 1, file_size - 1)
-        block = _get_block(source_key, block_start, block_end, fetcher)
+        block = _get_block(source_key, block_start, block_end, fetcher, give_up_at)
         rel_start = pos - block_start
         take_end = min(end, block_end) - block_start + 1
         out += block[rel_start:take_end]
