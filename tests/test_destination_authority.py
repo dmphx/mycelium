@@ -15,10 +15,10 @@ import request_execution_plans as plans
 import request_plan_refresh as refresh
 from test_request_execution_plans import env, digest
 
-FIXTURE=Path(__file__).parent/'fixtures/destination-fence-model-v39-log-masking.json'
-FIXTURE_SHA='2987b809ecb61dab3c7df55396a8098287ddf8353131a00394eb0b713251bbe0'
-INVENTORY=FIXTURE.with_name('destination-path-inventory-v39-log-masking.json')
-INVENTORY_SHA='ec7a3ffeac482b2ed2f3d000a9803270f0d0d7cb1919231d91508e744aa76164'
+FIXTURE=Path(__file__).parent/'fixtures/destination-fence-model-v40-byte-server-removed.json'
+FIXTURE_SHA='d2b8a0157449de4b35d5a909c8f957c5304c4b4431c1c6584232dc0b348f1a26'
+INVENTORY=FIXTURE.with_name('destination-path-inventory-v40-byte-server-removed.json')
+INVENTORY_SHA='336dd2ce13a2defe66be807956d111cb061a09eb3f347c29f69a2d23cb66e6fb'
 MODEL=json.loads(FIXTURE.read_text())
 MEMBERS=[(kind,member) for kind in ('writer','reader') for member in MODEL[kind+'s']]
 
@@ -88,7 +88,7 @@ def test_source_inventory_has_actual_unfenced_writers_and_reader_unknowns(case):
     assert all(not x['runtime_authority_complete'] for x in inventory['reader_domains'])
     for item in inventory['audited_python_files']+[pin for x in inventory['writer_groups']+inventory['reader_domains'] for pin in x['source_files']]:
         assert hashlib.sha256((source/item['path']).read_bytes()).hexdigest()==item['sha256']
-    assert len(inventory['audited_python_files'])==115 and len(inventory['static_sink_calls'])==186
+    assert len(inventory['audited_python_files'])==114 and len(inventory['static_sink_calls'])==186
     from tools.source_inventory import sink_calls
     assert inventory['static_sink_calls']==sink_calls(source, [x['path'] for x in inventory['audited_python_files']])
     assert inventory['omitted_runtime_domains']
@@ -943,12 +943,28 @@ def test_v38_repins_only_the_deletion_notices():
 
 def test_v39_repins_only_the_log_masking():
     parent=INVENTORY.with_name('destination-path-inventory-v38-one-jellyfin-scan.json')
-    before=json.loads(parent.read_bytes());current=json.loads(INVENTORY.read_bytes())
+    before=json.loads(parent.read_bytes());current=json.loads(INVENTORY.with_name('destination-path-inventory-v39-log-masking.json').read_bytes())
     assert current['parent_inventory_sha256']==hashlib.sha256(parent.read_bytes()).hexdigest()
     assert current['added_audited_paths']==[]
     changed={'notify.py','redact.py'}
     assert {x['path'] for x in current['reviewed_source_changes']}==changed
     pins=lambda inventory:{x['path']:x['sha256'] for x in inventory['audited_python_files']}
+    assert {p for p in pins(current) if pins(before).get(p)!=pins(current)[p]}==changed
+    strip=lambda calls:sorted((x['path'],x['function'],x['call']) for x in calls)
+    assert strip(current['static_sink_calls'])==strip(before['static_sink_calls'])
+    for key in ['omitted_runtime_domains','required_before_live_authority','runtime_completeness','source_search_is_completeness_proof','model_qualification_only']:
+        assert current[key]==before[key]
+
+
+def test_v40_removes_only_the_unused_byte_server():
+    parent=INVENTORY.with_name('destination-path-inventory-v39-log-masking.json')
+    before=json.loads(parent.read_bytes());current=json.loads(INVENTORY.read_bytes())
+    assert current['parent_inventory_sha256']==hashlib.sha256(parent.read_bytes()).hexdigest()
+    assert current['added_audited_paths']==[]
+    changed=set()
+    assert {x['path'] for x in current['reviewed_source_changes']}==changed
+    pins=lambda inventory:{x['path']:x['sha256'] for x in inventory['audited_python_files']}
+    assert current['removed_audited_paths']==['spore_server.py'] and set(pins(before))-set(pins(current))==set(['spore_server.py'])
     assert {p for p in pins(current) if pins(before).get(p)!=pins(current)[p]}==changed
     strip=lambda calls:sorted((x['path'],x['function'],x['call']) for x in calls)
     assert strip(current['static_sink_calls'])==strip(before['static_sink_calls'])
