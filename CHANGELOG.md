@@ -53,6 +53,9 @@ All notable changes to Mycelium are documented in this file.
   503 with `Retry-After`. Every wait leaves one log line, and nothing is asked
   again after the last one. A stream that is already running waits as before,
   also when it shares a fetch with a request that gives up: it then fetches itself
+- Log masking now also covers addresses that carry their credential in the path:
+  bot and webhook calls and the settings part of a Stremio addon address. The
+  notification test returns the masked text too
 - A title that moves to another release now leaves one log line ("Release swap")
   with its row ID and what was cleared, so the clean-up of the old release's
   metadata can be checked afterwards

@@ -3,6 +3,7 @@ import logging
 import requests
 
 import settings
+from redact import safe_exc
 
 log = logging.getLogger(__name__)
 
@@ -27,7 +28,7 @@ def _discord(url: str, title: str, message: str, success: bool) -> None:
     try:
         requests.post(url, json=payload, timeout=10)
     except Exception as exc:
-        log.warning("Discord notify failed: %s", exc)
+        log.warning("Discord notify failed: %s", safe_exc(exc))
 
 
 def _telegram(token: str, chat_id: str, title: str, message: str, success: bool) -> None:
@@ -41,7 +42,7 @@ def _telegram(token: str, chat_id: str, title: str, message: str, success: bool)
     try:
         requests.post(url, json=payload, timeout=10)
     except Exception as exc:
-        log.warning("Telegram notify failed: %s", exc)
+        log.warning("Telegram notify failed: %s", safe_exc(exc))
 
 
 def test() -> dict:
@@ -58,7 +59,7 @@ def test() -> dict:
             )
             results["discord"] = "ok" if r.status_code < 400 else f"http {r.status_code}"
         except Exception as exc:
-            results["discord"] = str(exc)[:100]
+            results["discord"] = safe_exc(exc)[:100]
     else:
         results["discord"] = "not configured"
     if tg_token and tg_chat:
@@ -69,7 +70,7 @@ def test() -> dict:
             )
             results["telegram"] = "ok" if r.status_code < 400 else f"http {r.status_code}"
         except Exception as exc:
-            results["telegram"] = str(exc)[:100]
+            results["telegram"] = safe_exc(exc)[:100]
     else:
         results["telegram"] = "not configured"
     return results

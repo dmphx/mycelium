@@ -2,7 +2,7 @@
 
 Used by log_buffer to scrub every log record (message and traceback) before it reaches the
 in-memory buffer or stdout, and by call sites that log exceptions from HTTP clients, whose text
-often contains the full request URL including query-string credentials.
+often contains the full request URL, with credentials in its query string or its path.
 """
 import logging
 import re
@@ -16,6 +16,23 @@ _PARAM_RE = re.compile(
 # Authorization headers and bare bearer tokens.
 _BEARER_RE = re.compile(r"(?i)\b(bearer)\s+[A-Za-z0-9._~+/=-]{8,}")
 _AUTH_HEADER_RE = re.compile(r"(?i)\b(authorization)\s*[:=]\s*(?!bearer\b)[^\s,'\"]+")
+# Services that take their credential as a path segment. requests puts the path into its error
+# text with or without the host, so these match on the path alone.
+_BOT_PATH_RE = re.compile(r"(?i)/bot\d+(?::|%3A)[\w-]+")
+_WEBHOOK_PATH_RE = re.compile(r"(?i)(/webhooks/)\d+/[\w-]+")
+# A Stremio addon's settings are everything between the host and its resource name.
+_WORD_RE = re.compile(r"[^\s'\"<>]+")
+_ADDON_RESOURCE_RE = re.compile(r"(?i)/stream/(?:movie|series)/|/manifest\.json\b")
+
+
+def _mask_addon_path(match: re.Match) -> str:
+    word = match.group(0)
+    resource = _ADDON_RESOURCE_RE.search(word)
+    if not resource:
+        return word
+    scheme = word.find("://", 0, resource.start())
+    path = word.find("/", scheme + 3 if scheme >= 0 else 0, resource.start())
+    return word if path < 0 else f"{word[:path]}/{MASK}{word[resource.start():]}"
 
 
 def redact(text: str) -> str:
@@ -25,6 +42,9 @@ def redact(text: str) -> str:
     text = _PARAM_RE.sub(lambda m: f"{m.group(1)}={MASK}", text)
     text = _BEARER_RE.sub(lambda m: f"{m.group(1)} {MASK}", text)
     text = _AUTH_HEADER_RE.sub(lambda m: f"{m.group(1)}: {MASK}", text)
+    text = _BOT_PATH_RE.sub(f"/bot{MASK}", text)
+    text = _WEBHOOK_PATH_RE.sub(lambda m: f"{m.group(1)}{MASK}", text)
+    text = _WORD_RE.sub(_mask_addon_path, text)
     return text
 
 
