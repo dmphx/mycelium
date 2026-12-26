@@ -326,9 +326,11 @@ def test_eac3_file_keeps_plex_hint_on_every_track(tmp_path, track):
     assert (f"-eae_prefix:{track}", "fixture_") in _input_options(transformed)
 
 
-def test_copied_second_track_is_never_labelled_with_the_first_tracks_codec(tmp_path):
-    transformed = _run_wrapper(tmp_path, _play(2, "eac3_eae", "copy"), "ac3", "h264")
-    assert _input_options(transformed) == [("-codec:0", "h264"), ("-codec:2", "eac3")]
+@pytest.mark.parametrize("track", [1, 2])
+def test_copied_track_gets_no_decoder_hint(tmp_path, track):
+    # A hint on a copied track starts EAE, which has no watch folder there.
+    transformed = _run_wrapper(tmp_path, _play(track, "eac3_eae", "copy"), "ac3", "h264")
+    assert _input_options(transformed) == [("-codec:0", "h264")]
 
 
 @pytest.mark.parametrize("hint", ["-codec:0", "-codec:#0x01", "-codec:#0x1"])

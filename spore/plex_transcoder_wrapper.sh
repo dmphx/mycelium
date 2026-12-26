@@ -348,7 +348,9 @@ if [ "$spore_replaced" = "1" ]; then
                 ei="${inject_indices[$ii]}"
                 native_codec="${inject_codecs[$ii]}"
                 _describes_first_audio "$ei" && native_codec="$cdn_audio_codec"
-                if _output_is_copy "$ei"; then
+                # Plex numbers the output (-codec:1) apart from the input track
+                # (-codec:2), so also ask whether the chosen track is copied.
+                if [ "$_audio_output_is_copy" = "1" ] || _output_is_copy "$ei"; then
                     # Output is copy: no decode happens, no decoder hint needed.
                     # Injecting one would trigger EAE init which fails on HTTP input.
                     echo "$(date '+%H:%M:%S') WRAP skip decoder hint :${ei} (output=copy)" >> "$SPORE_LOG"

@@ -16,9 +16,9 @@ import request_plan_refresh as refresh
 from test_request_execution_plans import env, digest
 
 FIXTURE=Path(__file__).parent/'fixtures/destination-fence-model-v35-plex-track-decoder.json'
-FIXTURE_SHA='1c62cc3f3b3bb1931b585e0be4612dd787d3f1323bde185b7f6d2df17afe5760'
+FIXTURE_SHA='edb0f7ac111b91191c1b6358d718d7ea45ec46d6e128ebf0016b520a123bac80'
 INVENTORY=FIXTURE.with_name('destination-path-inventory-v35-plex-track-decoder.json')
-INVENTORY_SHA='6eb6945062d4ebb5d2efcadbcd3eed72d1b7cfe0bc2c9402945e1521913c3fad'
+INVENTORY_SHA='9619103593c67a6fbac49be6ce696d98361e6f80051523c3b1343e6298d3901c'
 MODEL=json.loads(FIXTURE.read_text())
 MEMBERS=[(kind,member) for kind in ('writer','reader') for member in MODEL[kind+'s']]
 
