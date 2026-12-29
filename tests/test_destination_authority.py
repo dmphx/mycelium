@@ -15,10 +15,10 @@ import request_execution_plans as plans
 import request_plan_refresh as refresh
 from test_request_execution_plans import env, digest
 
-FIXTURE=Path(__file__).parent/'fixtures/destination-fence-model-v44-continue-watching-users.json'
-FIXTURE_SHA='bd6f7f60beadc124a6dfe13af365f20b88a92e2875aca399fb6e4c49406f3f9b'
-INVENTORY=FIXTURE.with_name('destination-path-inventory-v44-continue-watching-users.json')
-INVENTORY_SHA='731a43021e410780eb84005ee366d65d8f61ead67c5ebcd40673dd19d0819533'
+FIXTURE=Path(__file__).parent/'fixtures/destination-fence-model-v45-maintenance-start-retry.json'
+FIXTURE_SHA='17469d9fe8c8b9a22a5f3e485164a71a98bb65c5a27ecc538d3c96783be311f6'
+INVENTORY=FIXTURE.with_name('destination-path-inventory-v45-maintenance-start-retry.json')
+INVENTORY_SHA='b6366b7e1f59175f7b3f40aabc23e1cb16965faf38aecf96ab64390a7e1a3f74'
 MODEL=json.loads(FIXTURE.read_text())
 MEMBERS=[(kind,member) for kind in ('writer','reader') for member in MODEL[kind+'s']]
 
@@ -1022,7 +1022,7 @@ def test_next_inventory_repins_only_format_notice():
 
 def test_next_inventory_repins_only_continue_watching():
     parent=INVENTORY.with_name('destination-path-inventory-v43-format-playback-check.json')
-    before=json.loads(parent.read_bytes()); current=json.loads(INVENTORY.read_bytes())
+    before=json.loads(parent.read_bytes()); current=json.loads(INVENTORY.with_name('destination-path-inventory-v44-continue-watching-users.json').read_bytes())
     assert current['parent_inventory_sha256']==hashlib.sha256(parent.read_bytes()).hexdigest()
     assert not current['added_audited_paths'] and not current['removed_audited_paths']
     pins=lambda inv:{x['path']:x['sha256'] for x in inv['audited_python_files']}
@@ -1033,6 +1033,24 @@ def test_next_inventory_repins_only_continue_watching():
     assert current['runtime_completeness']==before['runtime_completeness']=='UNPROVED'
     assert current['source_search_is_completeness_proof'] is False
     assert current['private_review_sha256']=='d3db92cb77ceb59959ae2b041a4bad0c29c732aa3620233f1f6d330832ef02cc'
+    assert current['omitted_runtime_domains'] and current['required_before_live_authority']
+    assert all(not e['runtime_fenced'] for e in current['writer_groups'])
+    assert all(not e['runtime_authority_complete'] for e in current['reader_domains'])
+
+
+def test_v45_repins_only_maintenance_start():
+    parent=INVENTORY.with_name('destination-path-inventory-v44-continue-watching-users.json')
+    before=json.loads(parent.read_bytes()); current=json.loads(INVENTORY.read_bytes())
+    assert current['parent_inventory_sha256']==hashlib.sha256(parent.read_bytes()).hexdigest()
+    assert current['snapshot_revision']=='v45-maintenance-start-retry'
+    assert not current['added_audited_paths'] and not current['removed_audited_paths']
+    pins=lambda inv:{x['path']:x['sha256'] for x in inv['audited_python_files']}
+    assert {p for p in pins(current) if pins(before).get(p)!=pins(current)[p]}=={'maintenance.py'}
+    assert current['reviewed_source_changes']==[{'path':'maintenance.py','old_sha256':pins(before)['maintenance.py'],'new_sha256':pins(current)['maintenance.py']}]
+    assert current['static_sink_calls']==before['static_sink_calls']
+    assert current['private_review_sha256']=='1e10972ecdfe67dae5870e9f5e5da808bfc455fbfc183aef040978951a430721'
+    assert current['runtime_completeness']==before['runtime_completeness']=='UNPROVED'
+    assert current['source_search_is_completeness_proof'] is False
     assert current['omitted_runtime_domains'] and current['required_before_live_authority']
     assert all(not e['runtime_fenced'] for e in current['writer_groups'])
     assert all(not e['runtime_authority_complete'] for e in current['reader_domains'])
