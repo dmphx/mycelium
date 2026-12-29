@@ -474,13 +474,41 @@ def _spore_flip_worker() -> None:
             _spore_flip_q.task_done()
 
 
+def _resume_scheduled_jobs(scheduler, *, now=None):
+    """Spread six-hour jobs into fixed slots that survive scheduler restarts."""
+    from datetime import datetime, timedelta, timezone
+
+    now = now or datetime.now(timezone.utc)
+    jobs = scheduler.get_jobs()
+    six_hour_ids = sorted(
+        job.id for job in jobs
+        if job.next_run_time is None
+        and getattr(job.trigger, "interval", None) == timedelta(hours=6)
+    )
+    slots = {job_id: index * 2 for index, job_id in enumerate(six_hour_ids)}
+    base = datetime.fromtimestamp(int(now.timestamp()) // 21600 * 21600, timezone.utc)
+    resumed = 0
+    for job in jobs:
+        if job.next_run_time is None:
+            try:
+                if job.id in slots:
+                    next_run = base + timedelta(minutes=slots[job.id])
+                    if next_run <= now:
+                        next_run += timedelta(hours=6)
+                    scheduler.modify_job(job.id, next_run_time=next_run)
+                else:
+                    scheduler.resume_job(job.id)
+                resumed += 1
+            except Exception as exc:
+                log.warning("resume_job(%s) failed: %s", job.id, exc)
+    return resumed
+
+
 def _start_scheduler() -> BackgroundScheduler:
     maintenance.initialize()
-    # job_defaults: every interval job gets +/-60s jitter to avoid stampede when
-    # multiple long-running jobs hit the same minute mark.
     scheduler = BackgroundScheduler(
         daemon=True,
-        job_defaults={"jitter": 60, "coalesce": True, "max_instances": 1},
+        job_defaults={"coalesce": True, "max_instances": 1},
     )
 
     if MONITOR_INTERVAL_HOURS > 0:
@@ -777,17 +805,8 @@ def _start_scheduler() -> BackgroundScheduler:
             log.debug("modify_job(%s): %s", jid, exc)
 
     scheduler.start()
-    # 2026-06-05 fix: jobs above were added with next_run_time=None, which APScheduler 3.x
-    # treats as PAUSED -> the entire automation layer never fired. Resume each so it runs
-    # on its configured interval (first run = now + interval; naturally staggered).
-    _resumed = 0
-    for _job in scheduler.get_jobs():
-        if _job.next_run_time is None:
-            try:
-                scheduler.resume_job(_job.id)
-                _resumed += 1
-            except Exception as _exc:
-                log.warning("resume_job(%s) failed: %s", _job.id, _exc)
+    # Jobs registered with next_run_time=None are paused until resumed.
+    _resumed = _resume_scheduled_jobs(scheduler)
     log.info("Resumed %d paused scheduler job(s)", _resumed)
     return scheduler
 
