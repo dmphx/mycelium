@@ -724,6 +724,7 @@ def process(req: MediaRequest, _retry_attempt: int = 0) -> bool:
                 )
             except Exception:
                 log.exception("Could not re-enqueue %s after mutex miss", req.imdb_id)
+                raise
             return False
         return _process_locked(req, _retry_attempt)
 

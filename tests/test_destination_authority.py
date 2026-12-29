@@ -15,10 +15,10 @@ import request_execution_plans as plans
 import request_plan_refresh as refresh
 from test_request_execution_plans import env, digest
 
-FIXTURE=Path(__file__).parent/'fixtures/destination-fence-model-v49-monitor-fairness.json'
-FIXTURE_SHA='de575390a88aa8bbf0f2b292a32e26bcf35487de12933da8dc50961d80ff2203'
-INVENTORY=FIXTURE.with_name('destination-path-inventory-v49-monitor-fairness.json')
-INVENTORY_SHA='e2c4fb1403aee976a79e05489a6043dbff13e259789d0616b187c760edeef1bb'
+FIXTURE=Path(__file__).parent/'fixtures/destination-fence-model-v50-collision-retry.json'
+FIXTURE_SHA='0f66ee784e74627e543c69e95e352737fc5ef1772e256d60ae786748979b5087'
+INVENTORY=FIXTURE.with_name('destination-path-inventory-v50-collision-retry.json')
+INVENTORY_SHA='94ff1635d0d97a3326ace4248954fd9f48fe728a4da714295d6796946e3d2527'
 MODEL=json.loads(FIXTURE.read_text())
 MEMBERS=[(kind,member) for kind in ('writer','reader') for member in MODEL[kind+'s']]
 
@@ -1115,7 +1115,7 @@ def test_v48_repins_only_cleanup_and_removes_unverified_deletions():
 def test_v49_repins_only_monitor_and_records_attempt_write():
     from collections import Counter
     parent=INVENTORY.with_name('destination-path-inventory-v48-cleanup-preservation.json')
-    before=json.loads(parent.read_bytes()); current=json.loads(INVENTORY.read_bytes())
+    before=json.loads(parent.read_bytes()); current=json.loads(INVENTORY.with_name('destination-path-inventory-v49-monitor-fairness.json').read_bytes())
     assert current['parent_inventory_sha256']==hashlib.sha256(parent.read_bytes()).hexdigest()
     assert current['snapshot_revision']=='v49-monitor-fairness'
     assert not current['added_audited_paths'] and not current['removed_audited_paths']
@@ -1126,6 +1126,24 @@ def test_v49_repins_only_monitor_and_records_attempt_write():
     assert not calls(before['static_sink_calls'])-calls(current['static_sink_calls'])
     assert calls(current['static_sink_calls'])-calls(before['static_sink_calls'])==Counter({('monitor.py','refresh_monitored_series','db.update_monitored_series'):1})
     assert current['private_review_sha256']=='acc0ab6eccdc36de851e4451355119c65b2b4f2145c5fab563f7a1c6a04116be'
+    assert current['runtime_completeness']==before['runtime_completeness']=='UNPROVED'
+    assert current['source_search_is_completeness_proof'] is False
+    assert all(not e['runtime_fenced'] for e in current['writer_groups'])
+    assert all(not e['runtime_authority_complete'] for e in current['reader_domains'])
+
+
+def test_v50_repins_only_processor_collision_handling():
+    parent=INVENTORY.with_name('destination-path-inventory-v49-monitor-fairness.json')
+    before=json.loads(parent.read_bytes()); current=json.loads(INVENTORY.read_bytes())
+    assert current['parent_inventory_sha256']==hashlib.sha256(parent.read_bytes()).hexdigest()
+    assert current['snapshot_revision']=='v50-collision-retry'
+    assert not current['added_audited_paths'] and not current['removed_audited_paths']
+    pins=lambda inv:{x['path']:x['sha256'] for x in inv['audited_python_files']}
+    assert {p for p in pins(current) if pins(before).get(p)!=pins(current)[p]}=={'processor.py'}
+    assert current['reviewed_source_changes']==[{'path':'processor.py','old_sha256':pins(before)['processor.py'],'new_sha256':pins(current)['processor.py']}]
+    strip=lambda cs:sorted((x['path'],x['function'],x['call']) for x in cs)
+    assert strip(current['static_sink_calls'])==strip(before['static_sink_calls'])
+    assert current['private_review_sha256']=='90622e8f342ea632e021106b0f1d0422768f90d0d858bb3c490c64d6130b4144'
     assert current['runtime_completeness']==before['runtime_completeness']=='UNPROVED'
     assert current['source_search_is_completeness_proof'] is False
     assert all(not e['runtime_fenced'] for e in current['writer_groups'])
