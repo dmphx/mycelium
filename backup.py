@@ -47,6 +47,13 @@ def run() -> Path | None:
             log.warning("Backup: cannot create %s: %s", _BACKUP_DIR, exc)
             return None
 
+        for stale in _BACKUP_DIR.glob(".backup-*.tmp"):
+            try:
+                stale.unlink()
+            except OSError as exc:
+                log.warning("Backup: cannot remove abandoned stage: %s", exc)
+                return None
+
         src = Path(DB_PATH)
         if not src.exists():
             log.info("Backup: source DB %s does not exist yet", src)
@@ -60,7 +67,10 @@ def run() -> Path | None:
             staged = Path(name)
             os.close(fd)
             _snapshot_db(src, staged)
-            os.link(staged, dst)
+            if os.path.lexists(dst):
+                log.warning("Backup: destination already exists; keeping the earlier snapshot")
+                return None
+            os.rename(staged, dst)
             log.info("Backup: wrote %s (%.1f KB)", dst.name, dst.stat().st_size / 1024)
         except FileExistsError:
             log.warning("Backup: destination already exists; keeping the earlier snapshot")

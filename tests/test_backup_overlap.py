@@ -89,3 +89,26 @@ def test_failed_snapshot_is_not_listed(monkeypatch, tmp_path):
     assert backup.run() is None
     assert backup.list_backups() == []
     assert list(backup._BACKUP_DIR.iterdir()) == []
+
+
+def test_backup_does_not_require_hard_links(monkeypatch, tmp_path):
+    source = tmp_path / 'source.db'; source.write_bytes(b'invented')
+    monkeypatch.setattr(backup, 'DB_PATH', str(source))
+    monkeypatch.setattr(backup, '_BACKUP_DIR', tmp_path / 'backups')
+    monkeypatch.setattr(backup.os, 'link', lambda *_args: (_ for _ in ()).throw(PermissionError('invented')))
+    monkeypatch.setattr(backup, '_snapshot_db', lambda _source, dest: dest.write_bytes(b'invented'))
+    saved = backup.run()
+    assert saved is not None and saved.read_bytes() == b'invented'
+
+
+def test_backup_removes_only_abandoned_staging_files(monkeypatch, tmp_path):
+    source = tmp_path / 'source.db'; source.write_bytes(b'invented')
+    folder = tmp_path / 'backups'; folder.mkdir()
+    stale = folder / '.backup-invented.tmp'; stale.write_bytes(b'partial')
+    unrelated = folder / '.other-invented.tmp'; unrelated.write_bytes(b'keep')
+    monkeypatch.setattr(backup, 'DB_PATH', str(source))
+    monkeypatch.setattr(backup, '_BACKUP_DIR', folder)
+    monkeypatch.setattr(backup, '_snapshot_db', lambda _source, dest: dest.write_bytes(b'complete'))
+    assert backup.run() is not None
+    assert not stale.exists()
+    assert unrelated.read_bytes() == b'keep'
