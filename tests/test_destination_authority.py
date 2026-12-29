@@ -16,9 +16,9 @@ import request_plan_refresh as refresh
 from test_request_execution_plans import env, digest
 
 FIXTURE=Path(__file__).parent/'fixtures/destination-fence-model-v37-plex-format-notice.json'
-FIXTURE_SHA='39f6079c3395ad1d5cde7c55458742a62746c156bd2fc40098161c7d6b89bc02'
+FIXTURE_SHA='b6e1cb86c2f1fa54fd191819aa6be23b733eede6f2ec282f15b48e55dfeb2be4'
 INVENTORY=FIXTURE.with_name('destination-path-inventory-v37-plex-format-notice.json')
-INVENTORY_SHA='022c30f706df6a6ce0647ad882d7e7cde27400d4e48e61510091a6faa115588d'
+INVENTORY_SHA='8a7012468f27329c3b04547b5ea21a6fe07dad52aa3b340883a84cd66cbe585a'
 MODEL=json.loads(FIXTURE.read_text())
 MEMBERS=[(kind,member) for kind in ('writer','reader') for member in MODEL[kind+'s']]
 
@@ -916,7 +916,7 @@ def test_v37_adds_only_the_format_notice():
     before=json.loads(parent.read_bytes());current=json.loads(INVENTORY.read_bytes())
     assert current['parent_inventory_sha256']==hashlib.sha256(parent.read_bytes()).hexdigest()
     assert current['added_audited_paths']==['plex_format.py']
-    changed={'config.py','media_servers.py','strm_generator.py','plex_format.py'}
+    changed={'config.py','enrichment.py','media_servers.py','strm_generator.py','plex_format.py'}
     assert {x['path'] for x in current['reviewed_source_changes']}==changed
     pins=lambda inventory:{x['path']:x['sha256'] for x in inventory['audited_python_files']}
     assert {p for p in pins(current) if pins(before).get(p)!=pins(current)[p]}==changed

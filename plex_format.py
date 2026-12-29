@@ -11,11 +11,17 @@ An analyze call may only ever read a stub. So it is not sent when
     (it puts real files in the place of stubs),
   - the title is being played at that moment.
 The last two are tried again every few seconds, for up to four hours.
+
+Plex answers the call at once and may do the work much later. So the call is written into
+the enrichment job's lock file before it is sent, and stays there until Plex has shown
+that it is finished: see settle(). As long as it is there the enrichment job does not put
+real files in place and no further title is sent, also after a restart.
 """
 from __future__ import annotations
 
 import fcntl
 import logging
+import os
 import threading
 import time
 from collections import OrderedDict, deque
@@ -30,6 +36,7 @@ log = logging.getLogger(__name__)
 RETRY_SECONDS = 10
 GIVE_UP_SECONDS = 4 * 3600
 SETTLE_SECONDS = 60
+FORGET_SECONDS = 24 * 3600
 MAX_WAITING = 30
 
 _wake = threading.Condition()
@@ -140,12 +147,58 @@ def _look(token: str, video_format: str) -> str:
         return "left alone"
     if all(stored == video_format for stored, _ in parts):
         return "already right"
-    return "wait" if key in _playing() else ""
+    if key in _playing():
+        return "wait"
+    # An analysis that is running now could be taken for ours later.
+    return "all wait" if enrichment._analysis_activities() else ""
+
+
+def settle(lock, seconds: float) -> str:
+    """Has Plex finished the last call? Only for the holder of the enrichment lock.
+
+    "" when no call is open, "corrected" or "still wrong" when it is finished, and
+    "unclear" when it may still come. A call that only waits in Plex does not show up in
+    its activities, so an empty list alone proves nothing. Finished means that nothing is
+    being analyzed, twice in a row, and that the format is right, or an analysis was seen
+    before, or the call is a day old.
+    """
+    lock.seek(0)
+    call, complete, seen = lock.read().partition("\n")
+    if not complete:        # written before the call is sent, so half a line was never sent
+        lock.truncate(0)
+        return ""
+    key, video_format, sent = call.split(" ")
+    end = time.monotonic() + seconds
+    quiet = 0
+    while True:
+        try:
+            parts = _media(enrichment._candidate_node(key))
+        except Exception:
+            parts = []
+        right = bool(parts) and all(_is_stub(file) and stored == video_format for stored, file in parts)
+        try:
+            running = bool(enrichment._analysis_activities())
+        except Exception:
+            running = None
+        if running and not seen:
+            seen = "seen\n"
+            lock.write(seen)
+            lock.flush()
+        if running is False and (right or seen or time.time() - int(sent) > FORGET_SECONDS):
+            quiet += 1
+        else:
+            quiet = 0
+        if quiet == 2:
+            lock.truncate(0)
+            return "corrected" if right else "still wrong"
+        if not quiet and time.monotonic() >= end:
+            return "unclear"
+        time.sleep(2)
 
 
 def refresh_one(token: str, video_format: str) -> str:
-    """One title: "corrected", "already right", "still wrong", "left alone", "wait",
-    or "all wait" when the reason holds for every title."""
+    """One title: "corrected", "already right", "still wrong", "unclear", "left alone",
+    "wait", or "all wait" when the reason holds for every title."""
     if not _may_send():
         return "left alone"
     # The enrichment job skips a whole run when it meets this lock, so a title that only
@@ -158,17 +211,19 @@ def refresh_one(token: str, video_format: str) -> str:
             fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return "all wait"
+        if settle(lock, 0) == "unclear":
+            return "all wait"
         outcome = _look(token, video_format)
         if outcome:
             return outcome
         key = _keys[token]
+        lock.write(f"{key} {video_format} {int(time.time())}\n")
+        lock.flush()
+        os.fsync(lock.fileno())
         _sent.append(time.monotonic())
         response = enrichment._plex_request("PUT", f"/library/metadata/{key}/analyze")
         if response.status_code != 200:
+            if response.status_code < 500:      # refused; anything else may still be done
+                lock.truncate(0)
             raise RuntimeError(f"HTTP {response.status_code}")
-        end = time.monotonic() + SETTLE_SECONDS
-        while time.monotonic() < end:
-            time.sleep(2)
-            if all(stored == video_format for stored, _ in _media(enrichment._candidate_node(key))):
-                return "corrected"
-    return "still wrong"
+        return settle(lock, SETTLE_SECONDS)

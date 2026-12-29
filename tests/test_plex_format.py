@@ -19,7 +19,7 @@ STUB = "/mnt/library/movies/Film (2024)/Film (2024).mkv"
 @pytest.fixture
 def plex(monkeypatch, tmp_path):
     fake = SimpleNamespace(stored="h264", files=[STUB], playing=[], prefs="never", sent=[], heals=True,
-                           code=200, looked=0, node=0)
+                           code=200, looked=0, node=0, busy=0, shows=1)
 
     def node(key):
         fake.node += 1
@@ -31,7 +31,12 @@ def plex(monkeypatch, tmp_path):
             fake.sent.append(path)
             if fake.heals and fake.code == 200:
                 fake.stored = "hevc"
+            fake.busy = fake.shows if fake.code == 200 else 0
             return SimpleNamespace(status_code=fake.code)
+        if path == "/activities":
+            rows = '<Activity type="media.analyze"/>' if fake.busy else '<Activity type="library.update"/>'
+            fake.busy = max(0, fake.busy - 1)
+            return SimpleNamespace(status_code=200, content=f"<MediaContainer>{rows}</MediaContainer>".encode())
         assert path == "/status/sessions"
         rows = "".join(f'<Video ratingKey="{k}"/>' for k in fake.playing)
         body = f'<MediaContainer size="{len(fake.playing)}">{rows}</MediaContainer>'.encode()
@@ -176,6 +181,106 @@ def test_a_refused_call_is_not_repeated(plex):
     plex_format._waiting["t"] = ("hevc", time.monotonic() + 100)
     plex_format.pass_over_waiting()
     assert len(plex.sent) == 1 and not plex_format._waiting
+    assert plex.lock.read_text().startswith("592 hevc ")        # after a 500 Plex may still do it
+
+
+def test_a_refusal_leaves_nothing_open(plex):
+    plex.code = 404
+    with pytest.raises(RuntimeError, match="HTTP 404"):
+        plex_format.refresh_one("t", "hevc")
+    assert plex.lock.read_text() == ""
+
+
+def test_nothing_is_sent_while_plex_analyzes_something_else(plex):
+    plex.busy = 1
+    assert plex_format.refresh_one("t", "hevc") == "all wait"
+    assert plex.sent == [] and not plex.lock.exists()
+
+
+def _marker_job(monkeypatch):
+    """The enrichment job up to the point where it would take titles to put real files in."""
+    taken = []
+    monkeypatch.setattr(enrichment, "enabled", lambda: True)
+    monkeypatch.setattr(enrichment, "_runtime_ready", True)
+    monkeypatch.setattr(enrichment, "_prepare_safe_runtime", lambda: 0)
+    monkeypatch.setattr(enrichment, "_set_analysis", lambda _mode: None)
+    monkeypatch.setattr(enrichment, "_cleanup_dead_letter_staged_media", lambda: 0)
+    monkeypatch.setattr(enrichment.playback_guard, "defer", lambda _name: False)
+    monkeypatch.setattr(enrichment.db, "claim_enrichment_batch", lambda *_a, **_k: taken.append(1) or [], raising=False)
+    return lambda: (enrichment.run_once()["status"], len(taken))
+
+
+def test_a_late_call_keeps_the_marker_job_out_until_plex_has_done_it(plex, monkeypatch):
+    """Plex took the call but shows nothing: it may only be waiting there."""
+    run = _marker_job(monkeypatch)
+    plex.heals, plex.shows = False, 0
+    assert plex_format.refresh_one("t", "hevc") == "unclear"
+    assert run() == ("deferred-format-call", 0) == run()            # an empty list proves nothing
+    assert plex_format.refresh_one("other", "hevc") == "all wait" and len(plex.sent) == 1
+    plex.busy = 1                                                   # now Plex does it
+    assert run() == ("deferred-format-call", 0)
+    plex.stored = "hevc"
+    assert run() == ("idle", 1) and plex.lock.read_text() == ""
+
+
+@pytest.mark.parametrize("stored, busy, prove", [("hevc", 1, True), ("hevc", 0, True), ("h264", 1, True),
+                                                 ("h264", 0, False)])
+def test_what_proves_that_a_call_is_finished(plex, stored, busy, prove):
+    plex.heals, plex.shows = False, 0
+    assert plex_format.refresh_one("t", "hevc") == "unclear"
+    plex.stored, plex.busy = stored, busy
+    with open(plex.lock, "a+") as lock:
+        first = plex_format.settle(lock, 0)
+        assert (first == "unclear") is (bool(busy) or not prove)
+        last = plex_format.settle(lock, 0)
+    assert (last == "unclear") is not prove
+
+
+def test_plex_that_cannot_be_read_proves_nothing(plex, monkeypatch):
+    plex.heals, plex.shows = False, 0
+    plex_format.refresh_one("t", "hevc")
+    plex.stored = "hevc"
+    monkeypatch.setattr(enrichment, "_analysis_activities", lambda: 1 / 0)
+    with open(plex.lock, "a+") as lock:
+        assert plex_format.settle(lock, 0) == "unclear"
+
+
+def test_a_call_without_an_answer_stays_open(plex, monkeypatch):
+    real = enrichment._plex_request
+
+    def request(method, path, **kwargs):
+        if method == "PUT":
+            raise TimeoutError
+        return real(method, path, **kwargs)
+
+    monkeypatch.setattr(enrichment, "_plex_request", request)
+    with pytest.raises(TimeoutError):
+        plex_format.refresh_one("t", "hevc")
+    assert _marker_job(monkeypatch)() == ("deferred-format-call", 0)
+
+
+@pytest.mark.parametrize("hours, busy, status", [(23, 0, "deferred-format-call"), (25, 0, "idle"),
+                                                 (25, 1, "deferred-format-call")])
+def test_a_day_old_call_is_forgotten_but_not_during_an_analysis(plex, monkeypatch, hours, busy, status):
+    plex.lock.write_text(f"592 hevc {int(time.time()) - hours * 3600}\n")
+    plex.busy = busy
+    assert _marker_job(monkeypatch)()[0] == status
+
+
+def test_a_short_pause_of_an_analysis_is_not_its_end(plex, monkeypatch):
+    plex.heals, plex.shows = False, 0
+    plex_format.refresh_one("t", "hevc")
+    shown = iter([[1], [], [1], [], [], []])
+    monkeypatch.setattr(enrichment, "_analysis_activities", lambda: next(shown))
+    monkeypatch.setattr(plex_format.time, "monotonic", lambda: 0)
+    with open(plex.lock, "a+") as lock:
+        assert plex_format.settle(lock, 60) == "still wrong"
+    assert len(list(shown)) == 1
+
+
+def test_half_a_line_was_never_sent(plex, monkeypatch):
+    plex.lock.write_text("592 he")
+    assert _marker_job(monkeypatch)() == ("idle", 1) and plex.lock.read_text() == ""
 
 
 def test_a_title_that_stays_wrong_is_not_asked_again(plex):
