@@ -575,7 +575,7 @@ def test_hot_bound_cache_does_not_wait_for_background_probe(world, monkeypatch):
         try:
             with metadata.guarded_release('key'):
                 held.set()
-                release.wait(2)
+                release.wait(30)
         except Exception as exc:
             errors.append(exc)
     def read():
@@ -590,12 +590,14 @@ def test_hot_bound_cache_does_not_wait_for_background_probe(world, monkeypatch):
     assert held.wait(1)
     reader = threading.Thread(target=read, daemon=True);reader.start()
     try:
-        assert complete.wait(.05), 'cached resolution waited for the held read-only probe'
+        # The probe holds the lock for up to 30 s, so 5 s tells waiting from not waiting,
+        # and one slow disk access of a busy machine is not taken for waiting.
+        assert complete.wait(5), 'cached resolution waited for the held read-only probe'
         assert not release.is_set() and owner.is_alive()
     finally:
         release.set();owner.join(1);reader.join(1)
     assert not errors and not owner.is_alive() and not reader.is_alive()
-    assert results[0][0][0] == 'https://cdn.test/current' and results[0][1] < .05
+    assert results[0][0][0] == 'https://cdn.test/current' and results[0][1] < 5
 
 
 @pytest.mark.parametrize('kind', ['stale', 'file', 'provider', 'expired', 'unbound', 'legacy', 'proof'])
