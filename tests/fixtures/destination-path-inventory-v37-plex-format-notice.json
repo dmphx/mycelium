@@ -192,7 +192,7 @@
       "source_files": [
         {
           "path": "enrichment.py",
-          "sha256": "00b6cdeb799985b5775680ff84b2fac0de173aff4aa9d6e3713046c3923e6bb2"
+          "sha256": "19cf3ba58088e64cbccd296c2b62f574b0056dfbce374ac4471c1b3950c709d8"
         },
         {
           "path": "scripts/rebuild_enrichment_queue.py",
@@ -274,7 +274,7 @@
         },
         {
           "path": "enrichment.py",
-          "sha256": "00b6cdeb799985b5775680ff84b2fac0de173aff4aa9d6e3713046c3923e6bb2"
+          "sha256": "19cf3ba58088e64cbccd296c2b62f574b0056dfbce374ac4471c1b3950c709d8"
         }
       ],
       "runtime_authority_complete": false
@@ -308,7 +308,7 @@
         },
         {
           "path": "enrichment.py",
-          "sha256": "00b6cdeb799985b5775680ff84b2fac0de173aff4aa9d6e3713046c3923e6bb2"
+          "sha256": "19cf3ba58088e64cbccd296c2b62f574b0056dfbce374ac4471c1b3950c709d8"
         }
       ],
       "runtime_authority_complete": false
@@ -392,7 +392,7 @@
     },
     {
       "path": "enrichment.py",
-      "sha256": "00b6cdeb799985b5775680ff84b2fac0de173aff4aa9d6e3713046c3923e6bb2"
+      "sha256": "19cf3ba58088e64cbccd296c2b62f574b0056dfbce374ac4471c1b3950c709d8"
     },
     {
       "path": "episode_hygiene.py",
@@ -784,7 +784,7 @@
     },
     {
       "path": "plex_format.py",
-      "sha256": "4ebf2f26429233ff0629ccb5fcab0dd67a331b1f8564398c70a2ebdc89e796f0"
+      "sha256": "e783d80e94330baa46dca62feafb848434177c21d36f4e479dff8faa52cfb655"
     }
   ],
   "static_sink_calls": [
@@ -1114,13 +1114,13 @@
     },
     {
       "path": "enrichment.py",
-      "line": 1354,
+      "line": 1359,
       "function": "run_once",
       "call": "_cache_path(token).unlink"
     },
     {
       "path": "enrichment.py",
-      "line": 1355,
+      "line": 1360,
       "function": "run_once",
       "call": "_cache_metadata_path(token).unlink"
     },
@@ -1929,6 +1929,11 @@
       "new_sha256": "030b79593437d91540a70c3035cfa46bea7ff66ee2458da11753d76d9baae236"
     },
     {
+      "path": "enrichment.py",
+      "old_sha256": "00b6cdeb799985b5775680ff84b2fac0de173aff4aa9d6e3713046c3923e6bb2",
+      "new_sha256": "19cf3ba58088e64cbccd296c2b62f574b0056dfbce374ac4471c1b3950c709d8"
+    },
+    {
       "path": "media_servers.py",
       "old_sha256": "792c57be6519dd23e282d545c8c0caa6ae4c6723ace4a2fabd221e4af3e4f688",
       "new_sha256": "6cd92e52bf171c60862ee05a3557d34a0cc7deea59a52c7096bb457a51448a51"
@@ -1941,10 +1946,10 @@
     {
       "path": "plex_format.py",
       "old_sha256": null,
-      "new_sha256": "4ebf2f26429233ff0629ccb5fcab0dd67a331b1f8564398c70a2ebdc89e796f0"
+      "new_sha256": "e783d80e94330baa46dca62feafb848434177c21d36f4e479dff8faa52cfb655"
     }
   ],
-  "review_scope": "Asks Plex to analyze one title when its stub got another video format; off by default, no new writer. No runtime authority.",
+  "review_scope": "Asks Plex to analyze one title when its stub got another video format; off by default. The open call is kept in the existing enrichment lock file, no new writer. No runtime authority.",
   "added_audited_paths": [
     "plex_format.py"
   ],

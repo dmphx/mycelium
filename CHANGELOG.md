@@ -22,6 +22,8 @@ All notable changes to Mycelium are documented in this file.
   time, at most
   `PLEX_FORMAT_NOTICE_PER_HOUR` (30), never a title with a part outside the stub
   libraries, never while it is being played or while Plex makes markers
+  Until Plex has shown that such a call is finished, the enrichment job does not
+  start a batch (status `deferred-format-call`), unless a day has passed
 
 ### Fixed
 

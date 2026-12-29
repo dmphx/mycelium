@@ -1212,6 +1212,11 @@ def run_once() -> dict:
         owns_process_lock = True
 
         _prepare_safe_runtime()
+        import plex_format
+        if plex_format.settle(process_lock, 0) == "unclear":
+            # Plex may still do an analyze call that was meant for a stub.
+            result = {"status": "deferred-format-call"}
+            return result
         if playback_guard.defer("media_enrichment"):
             result = {"status": "deferred-playback"}
             return result
