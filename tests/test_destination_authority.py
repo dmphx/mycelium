@@ -15,10 +15,10 @@ import request_execution_plans as plans
 import request_plan_refresh as refresh
 from test_request_execution_plans import env, digest
 
-FIXTURE=Path(__file__).parent/'fixtures/destination-fence-model-v48-cleanup-preservation.json'
-FIXTURE_SHA='a7d3c11e916b423a2165f6f30163eefda874a09f780db2059b11d68b0c8ccdf1'
-INVENTORY=FIXTURE.with_name('destination-path-inventory-v48-cleanup-preservation.json')
-INVENTORY_SHA='54a6b9c3c36bec8e61875f011276585f66abbf43476508ef539d2c56307240dd'
+FIXTURE=Path(__file__).parent/'fixtures/destination-fence-model-v49-monitor-fairness.json'
+FIXTURE_SHA='de575390a88aa8bbf0f2b292a32e26bcf35487de12933da8dc50961d80ff2203'
+INVENTORY=FIXTURE.with_name('destination-path-inventory-v49-monitor-fairness.json')
+INVENTORY_SHA='e2c4fb1403aee976a79e05489a6043dbff13e259789d0616b187c760edeef1bb'
 MODEL=json.loads(FIXTURE.read_text())
 MEMBERS=[(kind,member) for kind in ('writer','reader') for member in MODEL[kind+'s']]
 
@@ -88,13 +88,13 @@ def test_source_inventory_has_actual_unfenced_writers_and_reader_unknowns(case):
     assert all(not x['runtime_authority_complete'] for x in inventory['reader_domains'])
     for item in inventory['audited_python_files']+[pin for x in inventory['writer_groups']+inventory['reader_domains'] for pin in x['source_files']]:
         assert hashlib.sha256((source/item['path']).read_bytes()).hexdigest()==item['sha256']
-    assert len(inventory['audited_python_files'])==114 and len(inventory['static_sink_calls'])==175
+    assert len(inventory['audited_python_files'])==114 and len(inventory['static_sink_calls'])==176
     from tools.source_inventory import sink_calls
     assert inventory['static_sink_calls']==sink_calls(source, [x['path'] for x in inventory['audited_python_files']])
     assert inventory['omitted_runtime_domains']
     for runtime in ['app.py','db.py','processor.py','monitor.py','retry_queue.py','arr_import.py','cleanup.py','identity_repair.py']:
         assert 'import destination_authority' not in (source/runtime).read_text()
-    case['env'][5].update(source_writer_groups=14,source_reader_domains=6,audited_python_files=114,static_sink_calls=175)
+    case['env'][5].update(source_writer_groups=14,source_reader_domains=6,audited_python_files=114,static_sink_calls=176)
 
 
 def test_complete_closed_model_can_CAS_check_but_never_call_effect_adapter(case):
@@ -1095,7 +1095,7 @@ def test_v47_repins_only_retry_queue():
 def test_v48_repins_only_cleanup_and_removes_unverified_deletions():
     from collections import Counter
     parent=INVENTORY.with_name('destination-path-inventory-v47-retry-durability.json')
-    before=json.loads(parent.read_bytes()); current=json.loads(INVENTORY.read_bytes())
+    before=json.loads(parent.read_bytes()); current=json.loads(INVENTORY.with_name('destination-path-inventory-v48-cleanup-preservation.json').read_bytes())
     assert current['parent_inventory_sha256']==hashlib.sha256(parent.read_bytes()).hexdigest()
     assert current['snapshot_revision']=='v48-cleanup-preservation'
     assert not current['added_audited_paths'] and not current['removed_audited_paths']
@@ -1106,6 +1106,26 @@ def test_v48_repins_only_cleanup_and_removes_unverified_deletions():
     assert not calls(current['static_sink_calls'])-calls(before['static_sink_calls'])
     assert calls(before['static_sink_calls'])-calls(current['static_sink_calls'])==Counter({('cleanup.py','_repair_strm','path.unlink'):4,('cleanup.py','_repair_strm',"path.with_suffix('.nfo').unlink"):3,('cleanup.py','_repair_strm','db.delete_virtual_item_by_strm_path'):4})
     assert current['private_review_sha256']=='0966ba903d43f7cd3a87fe359f7ebbad2eaaac30e19b8ebef1f970c001779825'
+    assert current['runtime_completeness']==before['runtime_completeness']=='UNPROVED'
+    assert current['source_search_is_completeness_proof'] is False
+    assert all(not e['runtime_fenced'] for e in current['writer_groups'])
+    assert all(not e['runtime_authority_complete'] for e in current['reader_domains'])
+
+
+def test_v49_repins_only_monitor_and_records_attempt_write():
+    from collections import Counter
+    parent=INVENTORY.with_name('destination-path-inventory-v48-cleanup-preservation.json')
+    before=json.loads(parent.read_bytes()); current=json.loads(INVENTORY.read_bytes())
+    assert current['parent_inventory_sha256']==hashlib.sha256(parent.read_bytes()).hexdigest()
+    assert current['snapshot_revision']=='v49-monitor-fairness'
+    assert not current['added_audited_paths'] and not current['removed_audited_paths']
+    pins=lambda inv:{x['path']:x['sha256'] for x in inv['audited_python_files']}
+    assert {p for p in pins(current) if pins(before).get(p)!=pins(current)[p]}=={'monitor.py'}
+    assert current['reviewed_source_changes']==[{'path':'monitor.py','old_sha256':pins(before)['monitor.py'],'new_sha256':pins(current)['monitor.py']}]
+    calls=lambda cs:Counter((x['path'],x['function'],x['call']) for x in cs)
+    assert not calls(before['static_sink_calls'])-calls(current['static_sink_calls'])
+    assert calls(current['static_sink_calls'])-calls(before['static_sink_calls'])==Counter({('monitor.py','refresh_monitored_series','db.update_monitored_series'):1})
+    assert current['private_review_sha256']=='acc0ab6eccdc36de851e4451355119c65b2b4f2145c5fab563f7a1c6a04116be'
     assert current['runtime_completeness']==before['runtime_completeness']=='UNPROVED'
     assert current['source_search_is_completeness_proof'] is False
     assert all(not e['runtime_fenced'] for e in current['writer_groups'])
