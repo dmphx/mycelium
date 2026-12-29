@@ -241,7 +241,7 @@ def _repair_strm(path: Path, run_id: int, mylist: list[dict]) -> str:
         return "ok"
 
     # Torrent gone  -  try to repair
-    folder_name = path.parent.name
+    folder_name = parts[1] if media_type == "series" and len(parts) > 1 else path.parent.name
     title, year = _parse_folder_name(folder_name)
     log.info("Broken strm: %s (torrent_id=%s)  -  searching replacement for '%s'",
              path.name, torrent_id, title)
