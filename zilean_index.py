@@ -12,6 +12,7 @@ Also supports one-time bulk import from an existing external Zilean's
 Postgres database, for users switching from external to native mode who
 don't want to re-scrape everything from scratch.
 """
+import calendar
 import json
 import logging
 import os
@@ -170,7 +171,7 @@ def sync(force: bool = False, min_interval_hours: float = 6.0) -> dict:
         state = conn.execute("SELECT * FROM sync_state WHERE id=1").fetchone()
         if not force and state and state["last_synced_at"]:
             try:
-                last = time.mktime(time.strptime(state["last_synced_at"], "%Y-%m-%d %H:%M:%S"))
+                last = calendar.timegm(time.strptime(state["last_synced_at"], "%Y-%m-%d %H:%M:%S"))
                 if (time.time() - last) < min_interval_hours * 3600:
                     return {"status": "skipped_recent"}
             except ValueError:
