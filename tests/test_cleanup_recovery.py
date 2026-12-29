@@ -52,11 +52,13 @@ def test_cleanup_keeps_account_backed_file_on_second_run(monkeypatch, tmp_path):
     monkeypatch.setattr(cleanup.strm_generator, "_delete_spore_stubs", lambda _path: None)
     monkeypatch.setattr(cleanup.strm_generator, "run_and_refresh", lambda **_kwargs: None)
     monkeypatch.setattr(cleanup.media_servers, "mark_deleted", lambda _path: None)
-    monkeypatch.setattr(cleanup.jellyfin, "refresh_library", lambda: None)
+    refreshes = []
+    monkeypatch.setattr(cleanup.jellyfin, "refresh_library", lambda: refreshes.append(1))
     monkeypatch.setattr(cleanup.time, "sleep", lambda _delay: None)
     try:
         cleanup._run_cleanup_locked()
         assert old.exists() and new.exists()
+        assert refreshes == [1]
         cleanup._run_cleanup_locked()
         assert not old.exists()
         assert new.exists() and new.read_text() == "torrent_id=900"

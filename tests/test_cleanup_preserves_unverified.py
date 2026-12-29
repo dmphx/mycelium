@@ -42,6 +42,6 @@ def test_unverified_replacement_keeps_original_and_record(tmp_path, mode):
     original = tmp_path / "original.strm"
     original.write_text("synthetic original")
     repair, db = load_repair(tmp_path, mode)
-    assert repair(original, 1, []) == "failed"
+    assert repair(original, 1, []) == ("created" if mode == "other_file" else "failed")
     assert original.read_text() == "synthetic original"
     db.delete_virtual_item_by_strm_path.assert_not_called()

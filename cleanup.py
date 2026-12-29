@@ -214,7 +214,7 @@ def _fetch_candidates(imdb_id: str, title: str, media_type: str) -> list:
 def _repair_strm(path: Path, run_id: int, mylist: list[dict]) -> str:
     """
     Attempt to repair a single .strm file.
-    Returns one of: 'ok' (still valid), 'repaired', 'deleted', 'unfixable'.
+    Returns 'ok', 'repaired', 'deleted', 'unfixable', 'failed', or 'created'.
     """
     try:
         url = path.read_text(encoding="utf-8").strip()
@@ -295,7 +295,7 @@ def _repair_strm(path: Path, run_id: int, mylist: list[dict]) -> str:
         log.warning("Repair '%s': replacement path unverified; keeping original", title)
         db.insert_repair_item(run_id, str(path), title, media_type, torrent_id,
                               winner.info_hash, "failed", "replacement path unverified")
-        return "failed"
+        return "created"
 
     log.warning("All replacement candidates failed for '%s'; keeping original", title)
     db.insert_repair_item(run_id, str(path), title, media_type, torrent_id, None,
@@ -1040,6 +1040,8 @@ def _run_cleanup_locked() -> None:
             changed = True
         elif result == "deleted":
             deleted += 1
+            changed = True
+        elif result == "created":
             changed = True
         elif result == "unfixable":
             unfixable += 1
