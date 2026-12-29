@@ -18,7 +18,7 @@ steps:
     commands:
       - mkdir -p /woodpecker/ci-deps/apt-python/partial
       - apt-get update
-      - apt-get install -y --no-install-recommends --download-only -o Dir::Cache::archives=/woodpecker/ci-deps/apt-python ffmpeg
+      - apt-get install -y --no-install-recommends --download-only -o Dir::Cache::archives=/woodpecker/ci-deps/apt-python ffmpeg eatmydata
       - python -m venv /woodpecker/ci-deps/venv
       - /woodpecker/ci-deps/venv/bin/pip install --disable-pip-version-check -r requirements.txt pytest==8.4.2
 
@@ -51,7 +51,9 @@ steps:
       - /woodpecker/ci-deps/venv/bin/python -c 'import pytest, sys; assert pytest.__version__ == "8.4.2", pytest.__version__; print(sys.version)'
       # The guard only attributes in-process network attempts to tests; the
       # container network boundary is what keeps the run offline.
-      - /woodpecker/ci-deps/venv/bin/python -B -m pytest -p tools.ci_offline_guard tests/ -q --tb=short -p no:cacheprovider --junitxml=python-tests.xml
+      # Hundreds of throwaway SQLite files: eatmydata skips the disk syncs, which
+      # took most of the time on a busy disk. Nothing here has to survive a crash.
+      - eatmydata /woodpecker/ci-deps/venv/bin/python -B -m pytest -p tools.ci_offline_guard tests/ -q --tb=short -p no:cacheprovider --junitxml=python-tests.xml
 
   - name: go-deps
     image: golang:1.25.12-bookworm@sha256:6359592445455f2dbe2412bed411336035bc019a50017720d77454ffdd6d0f82
