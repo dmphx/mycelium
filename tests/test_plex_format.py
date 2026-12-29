@@ -57,8 +57,11 @@ def plex(monkeypatch, tmp_path):
     monkeypatch.setattr(config, "PLEX_FORMAT_NOTICE_PER_HOUR", 3)
     monkeypatch.setattr(media_servers, "PLEX_MOVIE_ROOT", "/mnt/library/movies")
     monkeypatch.setattr(media_servers, "PLEX_TV_ROOT", "/mnt/library/shows")
-    monkeypatch.setattr(plex_format, "SETTLE_SECONDS", 0.05)
-    monkeypatch.setattr(plex_format.time, "sleep", lambda _s: None)
+    # Its own clock, which only moves when plex_format sleeps: a slow machine changes nothing.
+    fake.clock = time.monotonic()
+    monkeypatch.setattr(plex_format, "time", SimpleNamespace(
+        time=time.time, monotonic=lambda: fake.clock,
+        sleep=lambda seconds: setattr(fake, "clock", fake.clock + seconds)))
     for store in (plex_format._waiting, plex_format._keys, plex_format._sent):
         store.clear()
     fake.lock = tmp_path / "enrichment.lock"
@@ -74,7 +77,7 @@ def test_one_call_for_exactly_that_title(plex):
 
 def test_the_log_names_the_plex_id_and_never_the_token(plex, caplog):
     caplog.set_level("INFO")
-    plex_format._waiting["secret-token"] = ("hevc", time.monotonic() + 60)
+    plex_format._waiting["secret-token"] = ("hevc", plex_format.time.monotonic() + 60)
     plex_format.pass_over_waiting()
     assert "Plex id 592: corrected" in caplog.text and "secret-token" not in caplog.text
     assert not plex_format._waiting and not plex_format._keys
@@ -113,7 +116,7 @@ def test_nothing_is_sent_while_the_marker_job_works(plex):
 
 def test_the_title_being_played_waits_and_is_looked_up_once(plex):
     plex.playing = ["592"]
-    plex_format._waiting["t"] = ("hevc", time.monotonic() + 100)
+    plex_format._waiting["t"] = ("hevc", plex_format.time.monotonic() + 100)
     plex_format.pass_over_waiting()
     plex_format.pass_over_waiting()
     assert plex.sent == [] and "t" in plex_format._waiting and plex.looked == 1
@@ -171,14 +174,14 @@ def test_a_format_the_stub_table_does_not_know_is_not_announced(monkeypatch, tmp
 
 def test_a_title_that_waits_too_long_is_dropped(plex):
     plex.playing = ["592"]
-    plex_format._waiting["t"] = ("hevc", time.monotonic() - 1)
+    plex_format._waiting["t"] = ("hevc", plex_format.time.monotonic() - 1)
     plex_format.pass_over_waiting()
     assert plex.sent == [] and not plex_format._waiting
 
 
 def test_a_refused_call_is_not_repeated(plex):
     plex.code = 500
-    plex_format._waiting["t"] = ("hevc", time.monotonic() + 100)
+    plex_format._waiting["t"] = ("hevc", plex_format.time.monotonic() + 100)
     plex_format.pass_over_waiting()
     assert len(plex.sent) == 1 and not plex_format._waiting
     assert plex.lock.read_text().startswith("592 hevc ")        # after a 500 Plex may still do it
@@ -236,6 +239,27 @@ def test_what_proves_that_a_call_is_finished(plex, stored, busy, prove):
     assert (last == "unclear") is not prove
 
 
+def test_the_call_is_written_down_before_it_is_sent(plex, monkeypatch):
+    real, written = enrichment._plex_request, []
+
+    def request(method, path, **kwargs):
+        if method == "PUT":
+            written.append(plex.lock.read_text())
+        return real(method, path, **kwargs)
+
+    monkeypatch.setattr(enrichment, "_plex_request", request)
+    assert plex_format.refresh_one("t", "hevc") == "corrected"
+    assert len(written) == 1 and written[0].startswith("592 hevc ") and written[0].endswith("\n")
+
+
+def test_the_right_format_of_a_real_file_proves_nothing(plex):
+    plex.heals, plex.shows = False, 0
+    plex_format.refresh_one("t", "hevc")
+    plex.stored, plex.files = "hevc", [STUB, "/spore-nfs-media/movies/Film (2024)/Film (2024).mkv"]
+    with open(plex.lock, "a+") as lock:
+        assert plex_format.settle(lock, 0) == "unclear"
+
+
 def test_plex_that_cannot_be_read_proves_nothing(plex, monkeypatch):
     plex.heals, plex.shows = False, 0
     plex_format.refresh_one("t", "hevc")
@@ -272,7 +296,6 @@ def test_a_short_pause_of_an_analysis_is_not_its_end(plex, monkeypatch):
     plex_format.refresh_one("t", "hevc")
     shown = iter([[1], [], [1], [], [], []])
     monkeypatch.setattr(enrichment, "_analysis_activities", lambda: next(shown))
-    monkeypatch.setattr(plex_format.time, "monotonic", lambda: 0)
     with open(plex.lock, "a+") as lock:
         assert plex_format.settle(lock, 60) == "still wrong"
     assert len(list(shown)) == 1
@@ -285,7 +308,7 @@ def test_half_a_line_was_never_sent(plex, monkeypatch):
 
 def test_a_title_that_stays_wrong_is_not_asked_again(plex):
     plex.heals = False
-    plex_format._waiting["t"] = ("hevc", time.monotonic() + 100)
+    plex_format._waiting["t"] = ("hevc", plex_format.time.monotonic() + 100)
     plex_format.pass_over_waiting()
     plex_format.pass_over_waiting()
     assert len(plex.sent) == 1
@@ -304,17 +327,18 @@ def test_an_unreadable_session_list_sends_nothing(plex, monkeypatch):
     monkeypatch.setattr(enrichment, "_plex_request", lambda m, p, **k: (
         SimpleNamespace(status_code=200, content=b'<MediaContainer size="1"/>', raise_for_status=lambda: None)
         if p == "/status/sessions" else real(m, p, **k)))
-    plex_format._waiting["t"] = ("hevc", time.monotonic() + 100)
+    plex_format._waiting["t"] = ("hevc", plex_format.time.monotonic() + 100)
     plex_format.pass_over_waiting()
     assert plex.sent == []
 
 
 def test_the_queue_works_through_its_own_thread(plex):
     assert plex_format.notice("t", "HEVC") is True
-    end = time.monotonic() + 5
-    while (plex_format._waiting or not plex.sent) and time.monotonic() < end:
-        time.monotonic()
-    assert plex.sent == ["/library/metadata/592/analyze"]
+    end = time.monotonic() + 60
+    while plex_format._waiting and time.monotonic() < end:
+        time.sleep(0.01)
+    # Done, not only sent: the thread must not go on working after this test.
+    assert not plex_format._waiting and plex.sent == ["/library/metadata/592/analyze"]
 
 
 def test_off_by_default_and_the_queue_has_a_limit(plex, monkeypatch):
