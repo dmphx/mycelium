@@ -15,10 +15,10 @@ import request_execution_plans as plans
 import request_plan_refresh as refresh
 from test_request_execution_plans import env, digest
 
-FIXTURE=Path(__file__).parent/'fixtures/destination-fence-model-v63-upgrade-scan-lock.json'
-FIXTURE_SHA='d21f7b1e03b0d2517ba2a748017bbfde7b26593934337f12b58bf531c8a63639'
-INVENTORY=FIXTURE.with_name('destination-path-inventory-v63-upgrade-scan-lock.json')
-INVENTORY_SHA='01ee3741734b02320e86d7f6afa728a007b2d5d7f856801a7ef311044a651d15'
+FIXTURE=Path(__file__).parent/'fixtures/destination-fence-model-v64-wanted-row-recheck.json'
+FIXTURE_SHA='8b373b900d3d5f8e5cb97ec4c5e9bc7c58c315c2848b126d711a98eaae61d842'
+INVENTORY=FIXTURE.with_name('destination-path-inventory-v64-wanted-row-recheck.json')
+INVENTORY_SHA='ef85ef30fbea6165d83a9d79bbfd03e29866b1bc7f8ac6459f746e0c89630be4'
 MODEL=json.loads(FIXTURE.read_text())
 MEMBERS=[(kind,member) for kind in ('writer','reader') for member in MODEL[kind+'s']]
 
@@ -1389,7 +1389,7 @@ def test_v62_backup_overlap_inventory_transition():
 def test_v63_upgrade_scan_lock_inventory_transition():
     from collections import Counter
     parent=INVENTORY.with_name('destination-path-inventory-v62-backup-overlap.json')
-    before=json.loads(parent.read_bytes()); current=json.loads(INVENTORY.read_bytes())
+    before=json.loads(parent.read_bytes()); current=json.loads(INVENTORY.with_name('destination-path-inventory-v63-upgrade-scan-lock.json').read_bytes())
     assert current['parent_inventory_sha256']==hashlib.sha256(parent.read_bytes()).hexdigest()
     assert current['snapshot_revision']=='v63-upgrade-scan-lock'
     assert not current['added_audited_paths'] and not current['removed_audited_paths']
@@ -1400,6 +1400,26 @@ def test_v63_upgrade_scan_lock_inventory_transition():
     assert calls(before['static_sink_calls'])-calls(current['static_sink_calls'])==Counter({})
     assert calls(current['static_sink_calls'])-calls(before['static_sink_calls'])==Counter({})
     assert current['private_review_sha256']=='2adf1ef64a60a3728376821f27ac85ce91e67bde6d7c86dcb94b40f61c75342c'
+    assert current['runtime_completeness']==before['runtime_completeness']=='UNPROVED'
+    assert current['source_search_is_completeness_proof'] is False
+    assert all(not e['runtime_fenced'] for e in current['writer_groups'])
+    assert all(not e['runtime_authority_complete'] for e in current['reader_domains'])
+
+
+def test_v64_wanted_row_recheck_inventory_transition():
+    from collections import Counter
+    parent=INVENTORY.with_name('destination-path-inventory-v63-upgrade-scan-lock.json')
+    before=json.loads(parent.read_bytes()); current=json.loads(INVENTORY.read_bytes())
+    assert current['parent_inventory_sha256']==hashlib.sha256(parent.read_bytes()).hexdigest()
+    assert current['snapshot_revision']=='v64-wanted-row-recheck'
+    assert not current['added_audited_paths'] and not current['removed_audited_paths']
+    pins=lambda inv:{x['path']:x['sha256'] for x in inv['audited_python_files']}
+    assert {p for p in pins(current) if pins(before).get(p)!=pins(current)[p]}=={'upgrader.py'}
+    assert current['reviewed_source_changes']==[{'path':'upgrader.py','old_sha256':pins(before)['upgrader.py'],'new_sha256':pins(current)['upgrader.py']}]
+    calls=lambda cs:Counter((x['path'],x['function'],x['call']) for x in cs)
+    assert calls(before['static_sink_calls'])-calls(current['static_sink_calls'])==Counter({})
+    assert calls(current['static_sink_calls'])-calls(before['static_sink_calls'])==Counter({})
+    assert current['private_review_sha256']=='d6f5ceb3904ad5e6ac7a1ae106154904f4f66aef07b6ff65ce9aebd301572817'
     assert current['runtime_completeness']==before['runtime_completeness']=='UNPROVED'
     assert current['source_search_is_completeness_proof'] is False
     assert all(not e['runtime_fenced'] for e in current['writer_groups'])

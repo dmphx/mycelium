@@ -351,6 +351,11 @@ def run_pack_consolidation() -> int:
     return consolidated
 
 
+def _wanted_movie_is_pending(imdb_id: str) -> bool:
+    with db._connect() as conn:
+        return conn.execute("SELECT 1 FROM wanted_movies WHERE imdb_id=?", (imdb_id,)).fetchone() is not None
+
+
 def recheck_wanted() -> int:
     """Re-search every wanted movie; add it the moment an acceptable-quality
     release becomes available. Quota-aware: stops once the TorBox createtorrent
@@ -382,6 +387,8 @@ def recheck_wanted() -> int:
                             imdb_id=w["imdb_id"], seasons=[])
         with locks.imdb_mutex(w["imdb_id"], blocking=False) as acquired:
             if not acquired:
+                continue
+            if not _wanted_movie_is_pending(w["imdb_id"]):
                 continue
             try:
                 ok, winner = processor._process_movie(req)
