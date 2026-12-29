@@ -15,10 +15,10 @@ import request_execution_plans as plans
 import request_plan_refresh as refresh
 from test_request_execution_plans import env, digest
 
-FIXTURE=Path(__file__).parent/'fixtures/destination-fence-model-v46-scheduler-slots.json'
-FIXTURE_SHA='308743443b82ae047475d099b26a0328a6457615dffa44842b731f77a60275f9'
-INVENTORY=FIXTURE.with_name('destination-path-inventory-v46-scheduler-slots.json')
-INVENTORY_SHA='ce63c48b3413942ef7c53e785973e361de656320f56e0dcc998e7aaf53d3f299'
+FIXTURE=Path(__file__).parent/'fixtures/destination-fence-model-v47-retry-durability.json'
+FIXTURE_SHA='17a9246964f86d5eae37420871275d1af5852c89a65f44e2c8f9464c40f7eae2'
+INVENTORY=FIXTURE.with_name('destination-path-inventory-v47-retry-durability.json')
+INVENTORY_SHA='3fbc4c14312c87d0a8016b9869230a65e8d0f7dea134bb2f6213940681a094d8'
 MODEL=json.loads(FIXTURE.read_text())
 MEMBERS=[(kind,member) for kind in ('writer','reader') for member in MODEL[kind+'s']]
 
@@ -1058,7 +1058,7 @@ def test_v45_repins_only_maintenance_start():
 
 def test_v46_repins_only_the_scheduler():
     parent=INVENTORY.with_name('destination-path-inventory-v45-maintenance-start-retry.json')
-    before=json.loads(parent.read_bytes()); current=json.loads(INVENTORY.read_bytes())
+    before=json.loads(parent.read_bytes()); current=json.loads(INVENTORY.with_name('destination-path-inventory-v46-scheduler-slots.json').read_bytes())
     assert current['parent_inventory_sha256']==hashlib.sha256(parent.read_bytes()).hexdigest()
     assert current['snapshot_revision']=='v46-scheduler-slots'
     assert not current['added_audited_paths'] and not current['removed_audited_paths']
@@ -1068,6 +1068,24 @@ def test_v46_repins_only_the_scheduler():
     strip=lambda calls:sorted((x['path'],x['function'],x['call']) for x in calls)
     assert strip(current['static_sink_calls'])==strip(before['static_sink_calls'])
     assert current['private_review_sha256']=='42cd42c45e40732a703528f63907cdad6927f96ca54f4acbaf1fdbc7bcc95b8a'
+    assert current['runtime_completeness']==before['runtime_completeness']=='UNPROVED'
+    assert current['source_search_is_completeness_proof'] is False
+    assert all(not e['runtime_fenced'] for e in current['writer_groups'])
+    assert all(not e['runtime_authority_complete'] for e in current['reader_domains'])
+
+
+def test_v47_repins_only_retry_queue():
+    parent=INVENTORY.with_name('destination-path-inventory-v46-scheduler-slots.json')
+    before=json.loads(parent.read_bytes()); current=json.loads(INVENTORY.read_bytes())
+    assert current['parent_inventory_sha256']==hashlib.sha256(parent.read_bytes()).hexdigest()
+    assert current['snapshot_revision']=='v47-retry-durability'
+    assert not current['added_audited_paths'] and not current['removed_audited_paths']
+    pins=lambda inv:{x['path']:x['sha256'] for x in inv['audited_python_files']}
+    assert {p for p in pins(current) if pins(before).get(p)!=pins(current)[p]}=={'retry_queue.py'}
+    assert current['reviewed_source_changes']==[{'path':'retry_queue.py','old_sha256':pins(before)['retry_queue.py'],'new_sha256':pins(current)['retry_queue.py']}]
+    strip=lambda calls:sorted((x['path'],x['function'],x['call']) for x in calls)
+    assert strip(current['static_sink_calls'])==strip(before['static_sink_calls'])
+    assert current['private_review_sha256']=='b4af9cc5b2726b978c3ca2f1edb046791e8873f97f7546807e0cb3d2172bd755'
     assert current['runtime_completeness']==before['runtime_completeness']=='UNPROVED'
     assert current['source_search_is_completeness_proof'] is False
     assert all(not e['runtime_fenced'] for e in current['writer_groups'])
