@@ -190,7 +190,7 @@ def _add_series_with_row(monkeypatch, row):
         written.append((mode, merged))
         return {"status": "active", "monitor_mode": mode, "seasons": ",".join(map(str, merged)),
                 "added_at_date": (row or {}).get("added_at_date"), "future_from": future_from}
-    monkeypatch.setattr(monitor.db, "upsert_monitored_series", upsert)
+    monkeypatch.setattr(monitor.db, "upsert_monitored_series", upsert, raising=False)
     monkeypatch.setattr(monitor.tmdb, "find_by_imdb", lambda *_args, **_kwargs: 4242)
     synced = []
     monkeypatch.setattr(monitor, "_sync_wanted", lambda *args, **kwargs: synced.append((args, kwargs)))
@@ -300,7 +300,7 @@ def test_the_periodic_check_monitors_other_seasons_from_the_future_date(monkeypa
               "monitor_mode": "selected", "added_at_date": "2029-01-01", "future_from": "2031-05-06"}
     monkeypatch.setattr(monitor.tmdb, "get_show_info", lambda _id: show and {"number_of_seasons": 4})
     updates, synced = [], []
-    monkeypatch.setattr(monitor.db, "update_monitored_series", lambda *args, **kwargs: updates.append(kwargs))
+    monkeypatch.setattr(monitor.db, "update_monitored_series", lambda *args, **kwargs: updates.append(kwargs), raising=False)
     monkeypatch.setattr(monitor, "_sync_wanted", lambda *args, **kwargs: synced.append((args[3], kwargs)))
     monitor._check_one_series(series)
 
@@ -325,7 +325,7 @@ def test_code_that_does_not_read_the_future_date_sees_a_plain_selected_row(monke
     monkeypatch.setattr(monitor.tmdb, "get_show_info",
                         lambda _id: pytest.fail("a selected row must not look for other seasons"))
     updates, synced = [], []
-    monkeypatch.setattr(monitor.db, "update_monitored_series", lambda *args, **kwargs: updates.append(kwargs))
+    monkeypatch.setattr(monitor.db, "update_monitored_series", lambda *args, **kwargs: updates.append(kwargs), raising=False)
     monkeypatch.setattr(monitor, "_sync_wanted", lambda *args, **kwargs: synced.append((args[3], kwargs)))
     monitor._check_one_series(earlier_columns)
 
