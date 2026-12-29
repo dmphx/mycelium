@@ -56,7 +56,6 @@ def run_due() -> int:
             title=row["title"], media_type=row["media_type"],
             imdb_id=row["imdb_id"], seasons=seasons,
         )
-        db.remove_retry(row["id"])
         try:
             import metrics_prom
             metrics_prom.retry_attempts_total.inc(1)
@@ -64,15 +63,18 @@ def run_due() -> int:
             pass
         # Serial: process inline so we observe quota between items instead of
         # firing N parallel createtorrent calls at once. processor.process()
-        # already catches its own failures and re-schedules via schedule()
-        # below, but the row was just removed from the queue above - if
-        # something outside that internal handling still raises (e.g. a DB
-        # error in insert_request), the retry must not be lost, and one bad
-        # item must not abort the rest of this batch.
+        # already catches its own failures and re-schedules via schedule().
+        # Keep the original row until processing or re-queueing completes so
+        # an interrupted worker or failed re-queue does not lose the work.
         try:
             processor.process(req, _retry_attempt=row["attempt"])
         except Exception as exc:
             log.error("Retry: processing %s raised unexpectedly, re-queueing: %s", req.title, exc)
-            schedule(req, row["attempt"])
+            try:
+                schedule(req, row["attempt"])
+            except Exception:
+                log.warning("Retry: re-queue failed; original entry retained")
+                continue
+        db.remove_retry(row["id"])
         processed += 1
     return processed
