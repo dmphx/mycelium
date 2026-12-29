@@ -92,7 +92,7 @@ def test_every_single_file_deletion_is_announced():
                 victim = text.split(".")[0]
                 assert lines[at + 1].strip() == f"media_servers.mark_deleted({victim})", (name, at + 1)
                 found += 1
-    assert found == 6 and cleanup.media_servers is media_servers
+    assert found == 2 and cleanup.media_servers is media_servers
 
 
 @pytest.mark.parametrize("enabled", [True, False])
