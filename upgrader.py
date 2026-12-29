@@ -8,8 +8,10 @@ same season, looks for a cached season pack and atomically replaces them.
 """
 import logging
 import os
+import threading
 import time
 from collections import Counter, defaultdict
+from functools import wraps
 from pathlib import Path
 
 import db
@@ -29,6 +31,23 @@ log = logging.getLogger(__name__)
 
 
 _QUALITY_RANK = {"2160p": 4, "1080p": 3, "720p": 2, "480p": 1, "?": 0}
+_auto_upgrade_lock = threading.Lock()
+_pack_consolidation_lock = threading.Lock()
+
+
+def _single_run(lock):
+    def decorate(fn):
+        @wraps(fn)
+        def run(*args, **kwargs):
+            if not lock.acquire(blocking=False):
+                log.info("%s already running", fn.__name__)
+                return 0
+            try:
+                return fn(*args, **kwargs)
+            finally:
+                lock.release()
+        return run
+    return decorate
 
 
 def _quality_score(q: str | None) -> int:
@@ -140,6 +159,7 @@ def _run_auto_upgrade_catbox() -> int:
     return upgraded
 
 
+@_single_run(_auto_upgrade_lock)
 def run_auto_upgrade() -> int:
     """Scan recent successful requests for better cached releases."""
     if playback_guard.defer("auto_upgrade"):
@@ -254,6 +274,7 @@ def _resolve_series_folder(folder: str, votes: dict[str, Counter],
     return next(iter(titled), None)
 
 
+@_single_run(_pack_consolidation_lock)
 def run_pack_consolidation() -> int:
     """For each series-season with >=3 per-episode strms, try to swap in a cached pack."""
     if playback_guard.defer("pack_consolidation"):
