@@ -302,7 +302,7 @@ def _repair_strm(path: Path, run_id: int, mylist: list[dict]) -> str:
 
 
 def _remove_duplicates(strm_files: list[Path], run_id: int) -> tuple[int, list[Path]]:
-    """Group .strm files by normalized title/year/episode and remove duplicates.
+    """Group .strm files within a folder and remove duplicates.
     Returns (removed_count, remaining_paths)."""
     groups: dict[tuple, list[Path]] = {}
     for path in strm_files:
@@ -315,14 +315,12 @@ def _remove_duplicates(strm_files: list[Path], run_id: int) -> tuple[int, list[P
             continue
         kind = parts[0]
         if kind == "movies":
-            title, year = _parse_folder_name(parts[1])
-            key = ("movie", _normalize_title(title), year)
+            key = ("movie", parts[1])
         elif kind == "series" and len(parts) >= 4:
-            title = parts[1]
             m = _EP_FILENAME_RE.search(parts[3])
             if not m:
                 continue
-            key = ("episode", _normalize_title(title), int(m.group(1)), int(m.group(2)))
+            key = ("episode", parts[1], int(m.group(1)), int(m.group(2)))
         else:
             continue
         groups.setdefault(key, []).append(path)
