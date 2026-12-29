@@ -289,6 +289,8 @@ def _repair_strm(path: Path, run_id: int, mylist: list[dict]) -> str:
         new_count = strm_generator.process_torrent(winner_item)
         if not new_count:
             log.warning("Repair '%s': process_torrent wrote 0 strms — keeping old strm", title)
+            db.insert_repair_item(run_id, str(path), title, media_type, torrent_id,
+                                  winner.info_hash, "failed", "no files created")
             return "failed"
         log.warning("Repair '%s': replacement path unverified; keeping original", title)
         db.insert_repair_item(run_id, str(path), title, media_type, torrent_id,
@@ -299,6 +301,16 @@ def _repair_strm(path: Path, run_id: int, mylist: list[dict]) -> str:
     db.insert_repair_item(run_id, str(path), title, media_type, torrent_id, None,
                           "failed", "all replacement candidates failed")
     return "failed"
+
+
+def _recently_failed_paths() -> set[str]:
+    """Pause repeated failed repairs for three days."""
+    with db._connect() as conn:
+        rows = conn.execute(
+            "SELECT path FROM repair_items WHERE status='failed' "
+            "AND created_at > datetime('now', '-72 hours')"
+        ).fetchall()
+        return {row["path"] for row in rows}
 
 
 def _strm_account_status(path: Path, mylist: list[dict] | None) -> bool | None:
@@ -1004,11 +1016,15 @@ def _run_cleanup_locked() -> None:
 
     # 3. Repair broken .strm files (torrent no longer in TorBox mylist)
     recently_unfixable = db.get_recently_unfixable_paths(hours=24)
+    recently_failed = _recently_failed_paths()
     changed = False
     for path in strm_files:
         if str(path) in recently_unfixable:
             log.debug("Skipping recently-unfixable: %s", path.name)
             unfixable += 1
+            continue
+        if str(path) in recently_failed:
+            log.debug("Skipping recently failed repair: %s", path.name)
             continue
         try:
             result = _repair_strm(path, run_id, mylist)

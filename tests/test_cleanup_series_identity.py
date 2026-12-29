@@ -267,6 +267,7 @@ def test_cleanup_sleeps_only_after_a_repair_attempt(monkeypatch, tmp_path):
     )
     monkeypatch.setattr(cleanup.jellyfin, "refresh_library", lambda: refreshes.append("jellyfin"))
 
+    monkeypatch.setattr(cleanup, "_recently_failed_paths", lambda: set())
     cleanup._run_cleanup_locked()
 
     assert sleeps == [2]

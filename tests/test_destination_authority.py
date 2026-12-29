@@ -15,10 +15,10 @@ import request_execution_plans as plans
 import request_plan_refresh as refresh
 from test_request_execution_plans import env, digest
 
-FIXTURE=Path(__file__).parent/'fixtures/destination-fence-model-v53-account-backed-dedup.json'
-FIXTURE_SHA='25adceb1cb64a31d25c9e8a80578541a65545f5947226f2503444960ccba7c7b'
-INVENTORY=FIXTURE.with_name('destination-path-inventory-v53-account-backed-dedup.json')
-INVENTORY_SHA='6464b7c0e04e468f94335a9b7a3d5cf4e4fc59b47dbb4357b338c98104200639'
+FIXTURE=Path(__file__).parent/'fixtures/destination-fence-model-v54-failed-repair-pause.json'
+FIXTURE_SHA='4a6f930f0343e50f112a860ed172ef8bfeec62cd9aa9189eec0bd48a5fa43347'
+INVENTORY=FIXTURE.with_name('destination-path-inventory-v54-failed-repair-pause.json')
+INVENTORY_SHA='372bb69eb0b3c9139431d79a9a32758dbad0492d32def7cf37fd946a7673d077'
 MODEL=json.loads(FIXTURE.read_text())
 MEMBERS=[(kind,member) for kind in ('writer','reader') for member in MODEL[kind+'s']]
 
@@ -1189,7 +1189,7 @@ def test_v52_repins_only_cleanup_carry_forward():
 def test_v53_account_backed_dedup_inventory_transition():
     from collections import Counter
     parent=INVENTORY.with_name('destination-path-inventory-v52-cleanup-carry.json')
-    before=json.loads(parent.read_bytes()); current=json.loads(INVENTORY.read_bytes())
+    before=json.loads(parent.read_bytes()); current=json.loads(INVENTORY.with_name('destination-path-inventory-v53-account-backed-dedup.json').read_bytes())
     assert current['parent_inventory_sha256']==hashlib.sha256(parent.read_bytes()).hexdigest()
     assert current['snapshot_revision']=='v53-account-backed-dedup'
     assert not current['added_audited_paths'] and not current['removed_audited_paths']
@@ -1200,6 +1200,26 @@ def test_v53_account_backed_dedup_inventory_transition():
     assert calls(before['static_sink_calls'])-calls(current['static_sink_calls'])==Counter({})
     assert calls(current['static_sink_calls'])-calls(before['static_sink_calls'])==Counter({})
     assert current['private_review_sha256']=='14b9704738e6a24e9a39f02c54b2209c81eb82f09715fb7fcd0b1badc1a7ee4c'
+    assert current['runtime_completeness']==before['runtime_completeness']=='UNPROVED'
+    assert current['source_search_is_completeness_proof'] is False
+    assert all(not e['runtime_fenced'] for e in current['writer_groups'])
+    assert all(not e['runtime_authority_complete'] for e in current['reader_domains'])
+
+
+def test_v54_failed_repair_pause_inventory_transition():
+    from collections import Counter
+    parent=INVENTORY.with_name('destination-path-inventory-v53-account-backed-dedup.json')
+    before=json.loads(parent.read_bytes()); current=json.loads(INVENTORY.read_bytes())
+    assert current['parent_inventory_sha256']==hashlib.sha256(parent.read_bytes()).hexdigest()
+    assert current['snapshot_revision']=='v54-failed-repair-pause'
+    assert not current['added_audited_paths'] and not current['removed_audited_paths']
+    pins=lambda inv:{x['path']:x['sha256'] for x in inv['audited_python_files']}
+    assert {p for p in pins(current) if pins(before).get(p)!=pins(current)[p]}=={'cleanup.py'}
+    assert current['reviewed_source_changes']==[{'path':'cleanup.py','old_sha256':pins(before)['cleanup.py'],'new_sha256':pins(current)['cleanup.py']}]
+    calls=lambda cs:Counter((x['path'],x['function'],x['call']) for x in cs)
+    assert calls(before['static_sink_calls'])-calls(current['static_sink_calls'])==Counter({})
+    assert calls(current['static_sink_calls'])-calls(before['static_sink_calls'])==Counter({})
+    assert current['private_review_sha256']=='a0a64c7f9e07bb07a96f72412606fd0427f04bf9cf30f2ee0dd069f55649f025'
     assert current['runtime_completeness']==before['runtime_completeness']=='UNPROVED'
     assert current['source_search_is_completeness_proof'] is False
     assert all(not e['runtime_fenced'] for e in current['writer_groups'])
