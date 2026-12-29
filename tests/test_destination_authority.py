@@ -15,10 +15,10 @@ import request_execution_plans as plans
 import request_plan_refresh as refresh
 from test_request_execution_plans import env, digest
 
-FIXTURE=Path(__file__).parent/'fixtures/destination-fence-model-v64-wanted-row-recheck.json'
-FIXTURE_SHA='8b373b900d3d5f8e5cb97ec4c5e9bc7c58c315c2848b126d711a98eaae61d842'
-INVENTORY=FIXTURE.with_name('destination-path-inventory-v64-wanted-row-recheck.json')
-INVENTORY_SHA='ef85ef30fbea6165d83a9d79bbfd03e29866b1bc7f8ac6459f746e0c89630be4'
+FIXTURE=Path(__file__).parent/'fixtures/destination-fence-model-v65-backup-publish.json'
+FIXTURE_SHA='6b8df49c3b1358bbfa3ba9a77c5c719020ac36654a51217dc6d16fdf3cfab241'
+INVENTORY=FIXTURE.with_name('destination-path-inventory-v65-backup-publish.json')
+INVENTORY_SHA='8d04b0fd9d5b1a6bdba645044e2fa2affd9dbc3ee409b3f2e4ca57cc1d606670'
 MODEL=json.loads(FIXTURE.read_text())
 MEMBERS=[(kind,member) for kind in ('writer','reader') for member in MODEL[kind+'s']]
 
@@ -88,13 +88,13 @@ def test_source_inventory_has_actual_unfenced_writers_and_reader_unknowns(case):
     assert all(not x['runtime_authority_complete'] for x in inventory['reader_domains'])
     for item in inventory['audited_python_files']+[pin for x in inventory['writer_groups']+inventory['reader_domains'] for pin in x['source_files']]:
         assert hashlib.sha256((source/item['path']).read_bytes()).hexdigest()==item['sha256']
-    assert len(inventory['audited_python_files'])==114 and len(inventory['static_sink_calls'])==176
+    assert len(inventory['audited_python_files'])==114 and len(inventory['static_sink_calls'])==178
     from tools.source_inventory import sink_calls
     assert inventory['static_sink_calls']==sink_calls(source, [x['path'] for x in inventory['audited_python_files']])
     assert inventory['omitted_runtime_domains']
     for runtime in ['app.py','db.py','processor.py','monitor.py','retry_queue.py','arr_import.py','cleanup.py','identity_repair.py']:
         assert 'import destination_authority' not in (source/runtime).read_text()
-    case['env'][5].update(source_writer_groups=14,source_reader_domains=6,audited_python_files=114,static_sink_calls=176)
+    case['env'][5].update(source_writer_groups=14,source_reader_domains=6,audited_python_files=114,static_sink_calls=178)
 
 
 def test_complete_closed_model_can_CAS_check_but_never_call_effect_adapter(case):
@@ -1409,7 +1409,7 @@ def test_v63_upgrade_scan_lock_inventory_transition():
 def test_v64_wanted_row_recheck_inventory_transition():
     from collections import Counter
     parent=INVENTORY.with_name('destination-path-inventory-v63-upgrade-scan-lock.json')
-    before=json.loads(parent.read_bytes()); current=json.loads(INVENTORY.read_bytes())
+    before=json.loads(parent.read_bytes()); current=json.loads(INVENTORY.with_name('destination-path-inventory-v64-wanted-row-recheck.json').read_bytes())
     assert current['parent_inventory_sha256']==hashlib.sha256(parent.read_bytes()).hexdigest()
     assert current['snapshot_revision']=='v64-wanted-row-recheck'
     assert not current['added_audited_paths'] and not current['removed_audited_paths']
@@ -1420,6 +1420,26 @@ def test_v64_wanted_row_recheck_inventory_transition():
     assert calls(before['static_sink_calls'])-calls(current['static_sink_calls'])==Counter({})
     assert calls(current['static_sink_calls'])-calls(before['static_sink_calls'])==Counter({})
     assert current['private_review_sha256']=='d6f5ceb3904ad5e6ac7a1ae106154904f4f66aef07b6ff65ce9aebd301572817'
+    assert current['runtime_completeness']==before['runtime_completeness']=='UNPROVED'
+    assert current['source_search_is_completeness_proof'] is False
+    assert all(not e['runtime_fenced'] for e in current['writer_groups'])
+    assert all(not e['runtime_authority_complete'] for e in current['reader_domains'])
+
+
+def test_v65_backup_publish_inventory_transition():
+    from collections import Counter
+    parent=INVENTORY.with_name('destination-path-inventory-v64-wanted-row-recheck.json')
+    before=json.loads(parent.read_bytes()); current=json.loads(INVENTORY.read_bytes())
+    assert current['parent_inventory_sha256']==hashlib.sha256(parent.read_bytes()).hexdigest()
+    assert current['snapshot_revision']=='v65-backup-publish'
+    assert not current['added_audited_paths'] and not current['removed_audited_paths']
+    pins=lambda inv:{x['path']:x['sha256'] for x in inv['audited_python_files']}
+    assert {p for p in pins(current) if pins(before).get(p)!=pins(current)[p]}=={'backup.py'}
+    assert current['reviewed_source_changes']==[{'path':'backup.py','old_sha256':pins(before)['backup.py'],'new_sha256':pins(current)['backup.py']}]
+    calls=lambda cs:Counter((x['path'],x['function'],x['call']) for x in cs)
+    assert calls(before['static_sink_calls'])-calls(current['static_sink_calls'])==Counter({})
+    assert calls(current['static_sink_calls'])-calls(before['static_sink_calls'])==Counter({('backup.py', 'run', 'stale.unlink'): 1, ('backup.py', 'run', 'os.rename'): 1})
+    assert current['private_review_sha256']=='4a5bcffdbba0603037bb1c081954bb5c1cdfd25e062fbd5f98ca9d5c7bc67662'
     assert current['runtime_completeness']==before['runtime_completeness']=='UNPROVED'
     assert current['source_search_is_completeness_proof'] is False
     assert all(not e['runtime_fenced'] for e in current['writer_groups'])
