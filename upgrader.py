@@ -14,6 +14,7 @@ from pathlib import Path
 
 import db
 import jellyfin
+import locks
 import media_servers
 import playback_guard
 import settings as _settings
@@ -358,27 +359,30 @@ def recheck_wanted() -> int:
             break
         req = MediaRequest(title=w["title"], media_type="movie",
                             imdb_id=w["imdb_id"], seasons=[])
-        try:
-            ok, winner = processor._process_movie(req)
-        except processor.RateLimited:
-            log.info("Wanted: rate limited  -  pausing recheck")
-            break
-        except Exception as exc:
-            log.warning("Wanted recheck failed for %s: %s", w["title"], exc)
-            db.touch_wanted_movie(w["imdb_id"])
-            continue
-        if ok:
-            db.remove_wanted_movie(w["imdb_id"])
-            processor._WANTED.pop(w["imdb_id"], None)
-            db.log_activity("found", w["title"],
-                            f"acceptable release found ({winner.quality if winner else '?'})", True)
-            log.info("Wanted: %s is now available  -  added", w["title"])
-            added += 1
-        else:
-            # Still nothing acceptable; clear the transient wanted flag set by
-            # _process_movie so it doesn't leak, and bump the attempt counter.
-            processor._WANTED.pop(w["imdb_id"], None)
-            db.touch_wanted_movie(w["imdb_id"])
+        with locks.imdb_mutex(w["imdb_id"], blocking=False) as acquired:
+            if not acquired:
+                continue
+            try:
+                ok, winner = processor._process_movie(req)
+            except processor.RateLimited:
+                log.info("Wanted: rate limited  -  pausing recheck")
+                break
+            except Exception as exc:
+                log.warning("Wanted recheck failed for %s: %s", w["title"], exc)
+                db.touch_wanted_movie(w["imdb_id"])
+                continue
+            if ok:
+                db.remove_wanted_movie(w["imdb_id"])
+                processor._WANTED.pop(w["imdb_id"], None)
+                db.log_activity("found", w["title"],
+                                f"acceptable release found ({winner.quality if winner else '?'})", True)
+                log.info("Wanted: %s is now available  -  added", w["title"])
+                added += 1
+            else:
+                # Still nothing acceptable; clear the transient wanted flag set by
+                # _process_movie so it doesn't leak, and bump the attempt counter.
+                processor._WANTED.pop(w["imdb_id"], None)
+                db.touch_wanted_movie(w["imdb_id"])
         if delay > 0:
             time.sleep(delay)
     if added:
