@@ -1,6 +1,9 @@
 import logging
+import os
 import shutil
 import sqlite3
+import tempfile
+import threading
 from datetime import datetime
 from pathlib import Path
 
@@ -10,6 +13,7 @@ log = logging.getLogger(__name__)
 
 _BACKUP_DIR = Path(DB_PATH).parent / "backups"
 _KEEP = 14
+_backup_lock = threading.Lock()
 
 
 def _snapshot_db(src_path: Path, dst_path: Path) -> None:
@@ -33,41 +37,56 @@ def _snapshot_db(src_path: Path, dst_path: Path) -> None:
 
 
 def run() -> Path | None:
+    if not _backup_lock.acquire(blocking=False):
+        log.info("Backup: already running")
+        return None
     try:
-        _BACKUP_DIR.mkdir(parents=True, exist_ok=True)
-    except Exception as exc:
-        log.warning("Backup: cannot create %s: %s", _BACKUP_DIR, exc)
-        return None
-
-    src = Path(DB_PATH)
-    if not src.exists():
-        log.info("Backup: source DB %s does not exist yet", src)
-        return None
-
-    stamp = datetime.utcnow().strftime("%Y%m%d_%H%M%S")
-    dst = _BACKUP_DIR / f"requests_{stamp}.db"
-    try:
-        _snapshot_db(src, dst)
-        log.info("Backup: wrote %s (%.1f KB)", dst.name, dst.stat().st_size / 1024)
-    except Exception as exc:
-        log.warning("Backup: snapshot failed: %s", exc)
-        # Remove partial file if SQLite created one before failing.
         try:
-            if dst.exists():
-                dst.unlink()
-        except Exception:
-            pass
-        return None
+            _BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+        except Exception as exc:
+            log.warning("Backup: cannot create %s: %s", _BACKUP_DIR, exc)
+            return None
 
-    # Prune oldest, keep _KEEP most recent
-    backups = sorted(_BACKUP_DIR.glob("requests_*.db"))
-    for old in backups[:-_KEEP]:
+        src = Path(DB_PATH)
+        if not src.exists():
+            log.info("Backup: source DB %s does not exist yet", src)
+            return None
+
+        stamp = datetime.utcnow().strftime("%Y%m%d_%H%M%S")
+        dst = _BACKUP_DIR / f"requests_{stamp}.db"
+        staged = None
         try:
-            old.unlink()
-            log.debug("Backup: pruned %s", old.name)
-        except Exception:
-            pass
-    return dst
+            fd, name = tempfile.mkstemp(prefix=".backup-", suffix=".tmp", dir=_BACKUP_DIR)
+            staged = Path(name)
+            os.close(fd)
+            _snapshot_db(src, staged)
+            os.link(staged, dst)
+            log.info("Backup: wrote %s (%.1f KB)", dst.name, dst.stat().st_size / 1024)
+        except FileExistsError:
+            log.warning("Backup: destination already exists; keeping the earlier snapshot")
+            return None
+        except Exception as exc:
+            log.warning("Backup: snapshot failed: %s", exc)
+            return None
+        finally:
+            try:
+                if staged is not None:
+                    staged.unlink(missing_ok=True)
+            except Exception:
+                pass
+
+        # Prune oldest, keep _KEEP most recent
+        backups = sorted(_BACKUP_DIR.glob("requests_*.db"))
+        for old in backups[:-_KEEP]:
+            try:
+                old.unlink()
+                log.debug("Backup: pruned %s", old.name)
+            except Exception:
+                pass
+        return dst
+
+    finally:
+        _backup_lock.release()
 
 
 def list_backups() -> list[dict]:
