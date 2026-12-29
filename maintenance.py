@@ -6,6 +6,7 @@ Like the existing in-process scheduler, initialization assumes one app worker.
 """
 import json
 import logging
+import sqlite3
 import time
 from datetime import datetime, timezone
 
@@ -48,14 +49,9 @@ def initialize():
 
 def run(job_id, task, *, source="manual", **kwargs):
     """Run the existing task once and record its reported outcome."""
-    import db
     if job_id not in JOBS or source not in ("manual", "scheduled"):
         raise ValueError("Unknown maintenance action or source")
-    with db._connect() as conn:
-        run_id = conn.execute(
-            "INSERT INTO maintenance_runs(job_id,source,started_at) VALUES(?,?,?)",
-            (job_id, source, _now()),
-        ).lastrowid
+    run_id = _start(job_id, source)
     started = time.monotonic()
     try:
         result = task(**kwargs)
@@ -73,6 +69,24 @@ def run(job_id, task, *, source="manual", **kwargs):
         raise MaintenanceFailed(NOTES["run_failed"]) from None
     _finish(run_id, job_id, status, counts, note, started)
     return {**counts, "run_status": status, "message": NOTES.get(note)}
+
+
+def _start(job_id, source):
+    """Retry only a busy start insert; never repeat the maintenance task."""
+    import db
+    for attempt in range(5):
+        try:
+            with db._connect() as conn:
+                return conn.execute(
+                    "INSERT INTO maintenance_runs(job_id,source,started_at) VALUES(?,?,?)",
+                    (job_id, source, _now()),
+                ).lastrowid
+        except sqlite3.OperationalError as error:
+            code = getattr(error, "sqlite_errorcode", 0) & 0xff
+            if code not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) or attempt == 4:
+                raise
+            log.warning("Maintenance start %s is busy; retrying", job_id)
+            time.sleep(attempt + 1)
 
 
 def _finish(run_id, job_id, status, counts, note, started):
