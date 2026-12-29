@@ -1,0 +1,67 @@
+"""Synthetic files and a throwaway SQLite database for repeated cleanup."""
+from contextlib import contextmanager
+import importlib.util
+from pathlib import Path
+import sqlite3
+from types import SimpleNamespace
+
+import cleanup
+
+DB_SOURCE = Path(__file__).resolve().parents[1] / "db.py"
+spec = importlib.util.spec_from_file_location("synthetic_real_db", DB_SOURCE)
+db = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(db)
+
+
+def test_cleanup_keeps_account_backed_file_on_second_run(monkeypatch, tmp_path):
+    media = tmp_path / "media"
+    folder = media / "movies" / "Synthetic (2021)"
+    folder.mkdir(parents=True)
+    old = folder / "Synthetic (2021) long old 1080p release.strm"
+    new = folder / "Synthetic (2021).strm"
+    old.write_text("torrent_id=5")
+    conn = sqlite3.connect(tmp_path / "synthetic.db", isolation_level=None)
+    conn.row_factory = sqlite3.Row
+    conn.executescript(db._DDL)
+    @contextmanager
+    def connect():
+        yield conn
+    monkeypatch.setattr(db, "_connect", connect)
+    monkeypatch.setattr(cleanup, "db", db)
+    monkeypatch.setattr(cleanup, "MEDIA_PATH", str(media))
+    for name in ("rename_messy_series_folders", "rename_messy_movie_folders", "merge_movie_duplicates", "merge_series_duplicates", "remove_orphan_folders"):
+        monkeypatch.setattr(cleanup, name, lambda: 0)
+    monkeypatch.setattr(cleanup, "_regenerate_wrong_files", lambda *_args: 0)
+    monkeypatch.setattr(cleanup, "_resolve_imdb", lambda *_args: "tt1234567")
+    monkeypatch.setattr(cleanup, "_fetch_candidates", lambda *_args: [SimpleNamespace(info_hash="invented", magnet="invented")])
+    account, additions = [], []
+    def add(*_args, **_kwargs):
+        additions.append(1)
+        if not account:
+            account.append({"id": 900})
+    monkeypatch.setattr(cleanup.torbox, "list_torrents", lambda: list(account))
+    monkeypatch.setattr(cleanup.torbox, "check_cached", lambda _hashes: set())
+    monkeypatch.setattr(cleanup.torbox, "add_magnet", add)
+    monkeypatch.setattr(cleanup.torbox, "wait_until_ready", lambda _hash: {"id": 900})
+    def generate(_item):
+        if new.exists():
+            return 0
+        new.write_text("torrent_id=900")
+        return 1
+    monkeypatch.setattr(cleanup.strm_generator, "process_torrent", generate)
+    monkeypatch.setattr(cleanup.strm_generator, "_delete_spore_stubs", lambda _path: None)
+    monkeypatch.setattr(cleanup.strm_generator, "run_and_refresh", lambda **_kwargs: None)
+    monkeypatch.setattr(cleanup.media_servers, "mark_deleted", lambda _path: None)
+    monkeypatch.setattr(cleanup.jellyfin, "refresh_library", lambda: None)
+    monkeypatch.setattr(cleanup.time, "sleep", lambda _delay: None)
+    try:
+        cleanup._run_cleanup_locked()
+        assert old.exists() and new.exists()
+        cleanup._run_cleanup_locked()
+        assert not old.exists()
+        assert new.exists() and new.read_text() == "torrent_id=900"
+        assert len(additions) == 1
+        cleanup._run_cleanup_locked()
+        assert len(additions) == 1 and new.exists()
+    finally:
+        conn.close()

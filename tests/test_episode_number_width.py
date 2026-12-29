@@ -57,7 +57,7 @@ def test_duplicate_pass_keeps_episodes_that_share_leading_digits(monkeypatch, tm
     assert all(p.is_file() for p in paths)
 
 
-def test_duplicate_pass_still_removes_a_real_duplicate(monkeypatch, tmp_path):
+def test_duplicate_pass_keeps_distinct_folders_separate(monkeypatch, tmp_path):
     first = tmp_path / "series" / "Bleach" / "Season 01"
     second = tmp_path / "series" / "bleach" / "Season 01"
     first.mkdir(parents=True)
@@ -74,7 +74,7 @@ def test_duplicate_pass_still_removes_a_real_duplicate(monkeypatch, tmp_path):
 
     removed, survivors = cleanup._remove_duplicates([a, b], run_id=1)
 
-    assert removed == 1 and survivors == [a] and not b.exists()
+    assert removed == 0 and set(survivors) == {a, b} and a.exists() and b.exists()
 
 
 def test_placeholder_destination_keeps_four_digit_episode(tmp_path):

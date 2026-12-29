@@ -301,7 +301,21 @@ def _repair_strm(path: Path, run_id: int, mylist: list[dict]) -> str:
     return "failed"
 
 
-def _remove_duplicates(strm_files: list[Path], run_id: int) -> tuple[int, list[Path]]:
+def _strm_account_status(path: Path, mylist: list[dict] | None) -> bool | None:
+    """Return account membership only when the file identifies a torrent."""
+    if mylist is None:
+        return None
+    try:
+        torrent_id = _extract_torrent_id(path.read_text(encoding="utf-8").strip())
+    except (OSError, UnicodeError):
+        return None
+    if not torrent_id:
+        return None
+    return _is_available_in_mylist(torrent_id, mylist)
+
+
+def _remove_duplicates(strm_files: list[Path], run_id: int,
+                       mylist: list[dict] | None = None) -> tuple[int, list[Path]]:
     """Group .strm files within a folder and remove duplicates.
     Returns (removed_count, remaining_paths)."""
     groups: dict[tuple, list[Path]] = {}
@@ -339,8 +353,13 @@ def _remove_duplicates(strm_files: list[Path], run_id: int) -> tuple[int, list[P
         # Quality-aware selection:
         # For movies: keep up to one 4K file AND one non-4K (1080p/720p) file.
         # For episodes: keep highest quality only.
-        tiers = {p: _quality_tier(p) for p in paths}
-        best_sort = sorted(paths, key=lambda p: (tiers[p], len(str(p)), str(p)), reverse=True)
+        states = {p: _strm_account_status(p, mylist) for p in paths}
+        working = [p for p in paths if states[p] is True]
+        if not working:
+            survivors.extend(paths)
+            continue
+        tiers = {p: _quality_tier(p) for p in working}
+        best_sort = sorted(working, key=lambda p: (tiers[p], len(str(p)), str(p)), reverse=True)
 
         if key[0] == "movie":
             keepers: list[Path] = []
@@ -355,6 +374,8 @@ def _remove_duplicates(strm_files: list[Path], run_id: int) -> tuple[int, list[P
         else:
             keepers = [best_sort[0]]
 
+        # An unreadable or unidentifiable link is not proof of a duplicate.
+        keepers.extend(p for p in paths if states[p] is None)
         survivors.extend(keepers)
         keeper_names = ", ".join(k.name for k in keepers)
         for dup in paths:
@@ -970,7 +991,7 @@ def _run_cleanup_locked() -> None:
         return
 
     # 1. Remove duplicate .strm files first (same title/episode in multiple folders)
-    dup_removed, strm_files = _remove_duplicates(strm_files, run_id)
+    dup_removed, strm_files = _remove_duplicates(strm_files, run_id, mylist)
     if dup_removed:
         log.info("Cleanup: removed %d duplicate .strm file(s)", dup_removed)
     deleted += dup_removed

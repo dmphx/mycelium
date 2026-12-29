@@ -256,7 +256,7 @@ def test_cleanup_sleeps_only_after_a_repair_attempt(monkeypatch, tmp_path):
     monkeypatch.setattr(cleanup, "merge_series_duplicates", lambda: 0)
     monkeypatch.setattr(cleanup, "remove_orphan_folders", lambda: 0)
     monkeypatch.setattr(cleanup, "_collect_strm_files", lambda: paths)
-    monkeypatch.setattr(cleanup, "_remove_duplicates", lambda found, run_id: (0, found))
+    monkeypatch.setattr(cleanup, "_remove_duplicates", lambda found, run_id, mylist: (0, found))
     monkeypatch.setattr(cleanup, "_regenerate_wrong_files", lambda found, mylist, run_id: 0)
     monkeypatch.setattr(cleanup, "_repair_strm", lambda path, run_id, mylist: next(results))
     monkeypatch.setattr(cleanup.torbox, "list_torrents", lambda: [])
