@@ -305,6 +305,7 @@ def _remove_duplicates(strm_files: list[Path], run_id: int) -> tuple[int, list[P
     """Group .strm files within a folder and remove duplicates.
     Returns (removed_count, remaining_paths)."""
     groups: dict[tuple, list[Path]] = {}
+    survivors: list[Path] = []
     for path in strm_files:
         try:
             rel = path.relative_to(MEDIA_PATH)
@@ -316,9 +317,13 @@ def _remove_duplicates(strm_files: list[Path], run_id: int) -> tuple[int, list[P
         kind = parts[0]
         if kind == "movies":
             key = ("movie", parts[1])
-        elif kind == "series" and len(parts) >= 4:
+        elif kind == "series":
+            if len(parts) < 4:
+                survivors.append(path)
+                continue
             m = _EP_FILENAME_RE.search(parts[3])
             if not m:
+                survivors.append(path)
                 continue
             key = ("episode", parts[1], int(m.group(1)), int(m.group(2)))
         else:
@@ -326,7 +331,6 @@ def _remove_duplicates(strm_files: list[Path], run_id: int) -> tuple[int, list[P
         groups.setdefault(key, []).append(path)
 
     removed = 0
-    survivors: list[Path] = []
     for key, paths in groups.items():
         if len(paths) == 1:
             survivors.append(paths[0])

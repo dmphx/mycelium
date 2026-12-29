@@ -55,3 +55,17 @@ def test_same_folder_duplicate_still_resolves(tmp_path):
     removed, survivors = dedup(paths, 1)
     assert removed == 1
     assert len(survivors) == 1 and survivors[0].exists()
+
+
+@pytest.mark.parametrize("filename", ["Episode.strm", "S01E01E02.strm"])
+def test_unrecognized_series_file_remains_available_for_later_checks(tmp_path, filename):
+    folder = tmp_path / "series" / "Synthetic" / "Season 01"
+    folder.mkdir(parents=True)
+    path = folder / filename
+    path.write_text("synthetic")
+    dedup, db = load_dedup(tmp_path)
+    removed, survivors = dedup([path], 1)
+    assert removed == 0
+    assert survivors == [path]
+    assert path.exists()
+    db.delete_virtual_item_by_strm_path.assert_not_called()
