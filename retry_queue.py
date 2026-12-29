@@ -75,6 +75,10 @@ def run_due() -> int:
             except Exception:
                 log.warning("Retry: re-queue failed; original entry retained")
                 continue
-        db.remove_retry(row["id"])
+        try:
+            db.remove_retry(row["id"])
+        except Exception:
+            log.warning("Retry: completed entry could not be removed; retaining it")
+            continue
         processed += 1
     return processed
