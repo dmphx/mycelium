@@ -328,6 +328,13 @@ def refresh_monitored_series() -> None:
             _check_one_series(series)
         except Exception as exc:
             log.error("Monitor: series check failed for %s: %s", title, exc)
+            # last_checked orders attempts, not successful refreshes. Without
+            # recording a failed attempt, a full batch of failures can keep
+            # every later item out of all subsequent batches.
+            try:
+                db.update_monitored_series(series["id"])
+            except Exception:
+                log.warning("Monitor: could not record series check attempt")
     log.info("Monitor: series metadata refresh complete")
 
 
