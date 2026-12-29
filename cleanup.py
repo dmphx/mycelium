@@ -167,7 +167,8 @@ def _resolve_imdb(title: str, year: int | None, media_type: str) -> str | None:
     return result
 
 
-def _fetch_candidates(imdb_id: str, title: str, media_type: str) -> list:
+def _fetch_candidates(imdb_id: str, title: str, media_type: str,
+                      season: int | None = None, episode: int | None = None) -> list:
     import mediafusion as _mf
     import prowlarr as _pa
     if media_type == "movie":
@@ -188,20 +189,22 @@ def _fetch_candidates(imdb_id: str, title: str, media_type: str) -> list:
                 seen.add(s.info_hash); all_streams.append(s)
         return torrentio.rank_streams(all_streams)
     else:
+        if season is None or episode is None:
+            raise ValueError("series episode is required")
         all_streams = []
         seen = set()
         if _settings.get("ZILEAN_ENABLED", False):
-            for s in zilean.fetch_streams(imdb_id, season=1, episode=1):
+            for s in zilean.fetch_streams(imdb_id, season=season, episode=episode):
                 if s.info_hash not in seen:
                     seen.add(s.info_hash); all_streams.append(s)
-        for s in torrentio.fetch_streams("series", imdb_id, season=1, episode=1):
+        for s in torrentio.fetch_streams("series", imdb_id, season=season, episode=episode):
             if s.info_hash not in seen:
                 seen.add(s.info_hash); all_streams.append(s)
-        for s in _mf.fetch_streams("series", imdb_id, season=1, episode=1):
+        for s in _mf.fetch_streams("series", imdb_id, season=season, episode=episode):
             if s.info_hash not in seen:
                 seen.add(s.info_hash); all_streams.append(s)
         for s in _pa.fetch_streams(
-                "series", imdb_id, season=1, episode=1, title=title):
+                "series", imdb_id, season=season, episode=episode, title=title):
             if s.info_hash not in seen:
                 seen.add(s.info_hash); all_streams.append(s)
         import release_sanity
@@ -243,6 +246,12 @@ def _repair_strm(path: Path, run_id: int, mylist: list[dict]) -> str:
     # Torrent gone  -  try to repair
     folder_name = parts[1] if media_type == "series" and len(parts) > 1 else path.parent.name
     title, year = _parse_folder_name(folder_name)
+    episode_match = _EP_FILENAME_RE.search(path.name) if media_type == "series" else None
+    if media_type == "series" and not episode_match:
+        log.warning("No episode number in %s; keeping original", path.name)
+        db.insert_repair_item(run_id, str(path), title, media_type, torrent_id, None,
+                              "failed", "episode number not found")
+        return "failed"
     log.info("Broken strm: %s (torrent_id=%s)  -  searching replacement for '%s'",
              path.name, torrent_id, title)
 
@@ -253,7 +262,12 @@ def _repair_strm(path: Path, run_id: int, mylist: list[dict]) -> str:
                               "failed", "IMDB ID not found")
         return "failed"
 
-    candidates = _fetch_candidates(imdb_id, title, media_type)
+    if episode_match:
+        candidates = _fetch_candidates(imdb_id, title, media_type,
+                                       season=int(episode_match.group(1)),
+                                       episode=int(episode_match.group(2)))
+    else:
+        candidates = _fetch_candidates(imdb_id, title, media_type)
     if not candidates:
         log.warning("No replacement candidates for '%s' (%s); keeping original", title, imdb_id)
         db.insert_repair_item(run_id, str(path), title, media_type, torrent_id, None,
