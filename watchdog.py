@@ -41,20 +41,18 @@ DEADMAN_HOURS = 24
 def _last_success_age_hours() -> float | None:
     """Hours since the most recent successful add (or 'added' activity event)."""
     try:
-        activity = db.get_activity(50)
+        with db._connect() as conn:
+            row = conn.execute(
+                "SELECT datetime(created_at) AS created_at FROM activity_log "
+                "WHERE success=1 AND event IN ('added', 'upgraded') "
+                "AND datetime(created_at) IS NOT NULL ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+        if row is None:
+            return None
+        t = datetime.strptime(row["created_at"], "%Y-%m-%d %H:%M:%S")
+        return (datetime.utcnow() - t).total_seconds() / 3600
     except Exception:
         return None
-    for ev in activity:
-        if ev.get("success") and ev.get("event") in ("added", "upgraded"):
-            ts = ev.get("created_at")
-            if not ts:
-                continue
-            try:
-                t = datetime.strptime(ts[:19], "%Y-%m-%d %H:%M:%S")
-            except ValueError:
-                continue
-            return (datetime.utcnow() - t).total_seconds() / 3600
-    return None
 
 
 def deadman_check() -> None:
