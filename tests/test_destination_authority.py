@@ -15,10 +15,10 @@ import request_execution_plans as plans
 import request_plan_refresh as refresh
 from test_request_execution_plans import env, digest
 
-FIXTURE=Path(__file__).parent/'fixtures/destination-fence-model-v50-collision-retry.json'
-FIXTURE_SHA='0f66ee784e74627e543c69e95e352737fc5ef1772e256d60ae786748979b5087'
-INVENTORY=FIXTURE.with_name('destination-path-inventory-v50-collision-retry.json')
-INVENTORY_SHA='94ff1635d0d97a3326ace4248954fd9f48fe728a4da714295d6796946e3d2527'
+FIXTURE=Path(__file__).parent/'fixtures/destination-fence-model-v51-dedup-identity.json'
+FIXTURE_SHA='9bb5aaa37c796e3c6d1adbbadb6385fb429e4f092f2a4e774585f4ab17859691'
+INVENTORY=FIXTURE.with_name('destination-path-inventory-v51-dedup-identity.json')
+INVENTORY_SHA='17b10f0c1b68c9a4c7e904f708540dab009fe819133d83d3363b1a306e48bf04'
 MODEL=json.loads(FIXTURE.read_text())
 MEMBERS=[(kind,member) for kind in ('writer','reader') for member in MODEL[kind+'s']]
 
@@ -1134,7 +1134,7 @@ def test_v49_repins_only_monitor_and_records_attempt_write():
 
 def test_v50_repins_only_processor_collision_handling():
     parent=INVENTORY.with_name('destination-path-inventory-v49-monitor-fairness.json')
-    before=json.loads(parent.read_bytes()); current=json.loads(INVENTORY.read_bytes())
+    before=json.loads(parent.read_bytes()); current=json.loads(INVENTORY.with_name('destination-path-inventory-v50-collision-retry.json').read_bytes())
     assert current['parent_inventory_sha256']==hashlib.sha256(parent.read_bytes()).hexdigest()
     assert current['snapshot_revision']=='v50-collision-retry'
     assert not current['added_audited_paths'] and not current['removed_audited_paths']
@@ -1144,6 +1144,24 @@ def test_v50_repins_only_processor_collision_handling():
     strip=lambda cs:sorted((x['path'],x['function'],x['call']) for x in cs)
     assert strip(current['static_sink_calls'])==strip(before['static_sink_calls'])
     assert current['private_review_sha256']=='90622e8f342ea632e021106b0f1d0422768f90d0d858bb3c490c64d6130b4144'
+    assert current['runtime_completeness']==before['runtime_completeness']=='UNPROVED'
+    assert current['source_search_is_completeness_proof'] is False
+    assert all(not e['runtime_fenced'] for e in current['writer_groups'])
+    assert all(not e['runtime_authority_complete'] for e in current['reader_domains'])
+
+
+def test_v51_repins_only_cleanup_identity():
+    parent=INVENTORY.with_name('destination-path-inventory-v50-collision-retry.json')
+    before=json.loads(parent.read_bytes()); current=json.loads(INVENTORY.read_bytes())
+    assert current['parent_inventory_sha256']==hashlib.sha256(parent.read_bytes()).hexdigest()
+    assert current['snapshot_revision']=='v51-dedup-identity'
+    assert not current['added_audited_paths'] and not current['removed_audited_paths']
+    pins=lambda inv:{x['path']:x['sha256'] for x in inv['audited_python_files']}
+    assert {p for p in pins(current) if pins(before).get(p)!=pins(current)[p]}=={'cleanup.py'}
+    assert current['reviewed_source_changes']==[{'path':'cleanup.py','old_sha256':pins(before)['cleanup.py'],'new_sha256':pins(current)['cleanup.py']}]
+    strip=lambda cs:sorted((x['path'],x['function'],x['call']) for x in cs)
+    assert strip(current['static_sink_calls'])==strip(before['static_sink_calls'])
+    assert current['private_review_sha256']=='e53165b2382058c8390e7519b02ca951db8089f176843766f190df9ef307686f'
     assert current['runtime_completeness']==before['runtime_completeness']=='UNPROVED'
     assert current['source_search_is_completeness_proof'] is False
     assert all(not e['runtime_fenced'] for e in current['writer_groups'])
