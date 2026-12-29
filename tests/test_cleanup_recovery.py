@@ -65,3 +65,22 @@ def test_cleanup_keeps_account_backed_file_on_second_run(monkeypatch, tmp_path):
         assert len(additions) == 1 and new.exists()
     finally:
         conn.close()
+
+
+def test_failed_repairs_are_paused_for_three_days(monkeypatch, tmp_path):
+    conn = sqlite3.connect(tmp_path / "failures.db", isolation_level=None)
+    conn.row_factory = sqlite3.Row
+    conn.executescript(db._DDL)
+    @contextmanager
+    def connect():
+        yield conn
+    monkeypatch.setattr(db, "_connect", connect)
+    monkeypatch.setattr(cleanup, "db", db)
+    try:
+        run_id = db.insert_cleanup_run()
+        db.insert_repair_item(run_id, "recent.strm", None, None, None, None, "failed", "invented")
+        db.insert_repair_item(run_id, "old.strm", None, None, None, None, "failed", "invented")
+        conn.execute("UPDATE repair_items SET created_at=datetime('now', '-73 hours') WHERE path='old.strm'")
+        assert cleanup._recently_failed_paths() == {"recent.strm"}
+    finally:
+        conn.close()
