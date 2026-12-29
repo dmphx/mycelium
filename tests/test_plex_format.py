@@ -1,5 +1,6 @@
 """The notice that makes Plex read one corrected stub again (plex_format.py)."""
 import fcntl
+import threading
 import time
 import xml.etree.ElementTree as ET
 from types import SimpleNamespace
@@ -62,6 +63,9 @@ def plex(monkeypatch, tmp_path):
     monkeypatch.setattr(plex_format, "time", SimpleNamespace(
         time=time.time, monotonic=lambda: fake.clock,
         sleep=lambda seconds: setattr(fake, "clock", fake.clock + seconds)))
+    # Its own queue thread: one left by an earlier test would wake up and empty this queue.
+    monkeypatch.setattr(plex_format, "_wake", threading.Condition())
+    monkeypatch.setattr(plex_format, "_worker", None)
     for store in (plex_format._waiting, plex_format._keys, plex_format._sent):
         store.clear()
     fake.lock = tmp_path / "enrichment.lock"
