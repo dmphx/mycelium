@@ -248,31 +248,17 @@ def _repair_strm(path: Path, run_id: int, mylist: list[dict]) -> str:
 
     imdb_id = _resolve_imdb(title, year, media_type)
     if not imdb_id:
-        log.warning("Could not resolve IMDB ID for '%s'; marking unfixable", title)
-        try:
-            path.unlink()
-            media_servers.mark_deleted(path)
-            path.with_suffix(".nfo").unlink(missing_ok=True)
-        except Exception as exc:
-            log.warning("unlink failed for %s: %s", path, exc)
-        db.delete_virtual_item_by_strm_path(str(path))
+        log.warning("Could not resolve IMDB ID for '%s'; keeping original", title)
         db.insert_repair_item(run_id, str(path), title, media_type, torrent_id, None,
-                              "unfixable", "IMDB ID not found")
-        return "unfixable"
+                              "failed", "IMDB ID not found")
+        return "failed"
 
     candidates = _fetch_candidates(imdb_id, title, media_type)
     if not candidates:
-        log.warning("No replacement candidates for '%s' (%s); deleting strm", title, imdb_id)
-        try:
-            path.unlink()
-            media_servers.mark_deleted(path)
-            path.with_suffix(".nfo").unlink(missing_ok=True)
-        except Exception as exc:
-            log.warning("unlink failed for %s: %s", path, exc)
-        db.delete_virtual_item_by_strm_path(str(path))
+        log.warning("No replacement candidates for '%s' (%s); keeping original", title, imdb_id)
         db.insert_repair_item(run_id, str(path), title, media_type, torrent_id, None,
-                              "unfixable", "no candidates found")
-        return "unfixable"
+                              "failed", "no candidates found")
+        return "failed"
 
     cached_hashes = torbox.check_cached([s.info_hash for s in candidates])
     cached = [s for s in candidates if s.info_hash in cached_hashes]
@@ -298,38 +284,21 @@ def _repair_strm(path: Path, run_id: int, mylist: list[dict]) -> str:
         raise _RateLimitedError()
 
     if winner and winner_item:
-        # Write new strm(s) first; only then remove old files to avoid a window with no strm.
+        # A count alone does not identify which file was created. A torrent may
+        # contain other episodes while leaving this original path untouched.
         new_count = strm_generator.process_torrent(winner_item)
         if not new_count:
             log.warning("Repair '%s': process_torrent wrote 0 strms — keeping old strm", title)
             return "failed"
-        try:
-            path.unlink(missing_ok=True)
-            media_servers.mark_deleted(path)
-            path.with_suffix(".nfo").unlink(missing_ok=True)
-            strm_generator._delete_spore_stubs(path)
-        except Exception as exc:
-            log.warning("unlink failed for %s after repair: %s", path, exc)
-        # process_torrent() already registered a fresh virtual_item for the
-        # replacement above; the old row for this now-deleted path must go
-        # too, or it lingers forever and pollutes integrity/upgrade scans.
-        db.delete_virtual_item_by_strm_path(str(path))
-        log.info("Repaired '%s': wrote %d new strm(s), replaced torrent %s", title, new_count, winner.info_hash)
+        log.warning("Repair '%s': replacement path unverified; keeping original", title)
         db.insert_repair_item(run_id, str(path), title, media_type, torrent_id,
-                              winner.info_hash, "repaired", None)
-        return "repaired"
+                              winner.info_hash, "failed", "replacement path unverified")
+        return "failed"
 
-    log.warning("All replacement candidates failed for '%s'; marking unfixable", title)
-    try:
-        path.unlink()
-        media_servers.mark_deleted(path)
-        strm_generator._delete_spore_stubs(path)
-    except Exception as exc:
-        log.warning("unlink failed for %s after all-candidates-failed: %s", path, exc)
-    db.delete_virtual_item_by_strm_path(str(path))
+    log.warning("All replacement candidates failed for '%s'; keeping original", title)
     db.insert_repair_item(run_id, str(path), title, media_type, torrent_id, None,
-                          "unfixable", "all replacement candidates failed")
-    return "unfixable"
+                          "failed", "all replacement candidates failed")
+    return "failed"
 
 
 def _remove_duplicates(strm_files: list[Path], run_id: int) -> tuple[int, list[Path]]:
