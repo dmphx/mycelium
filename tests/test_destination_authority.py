@@ -15,10 +15,10 @@ import request_execution_plans as plans
 import request_plan_refresh as refresh
 from test_request_execution_plans import env, digest
 
-FIXTURE=Path(__file__).parent/'fixtures/destination-fence-model-v58-episode-search.json'
-FIXTURE_SHA='aad8d17d59038403fa00fcc625d7038dee536255cbe78c604e511c37ee00908e'
-INVENTORY=FIXTURE.with_name('destination-path-inventory-v58-episode-search.json')
-INVENTORY_SHA='9b3ae6c21ac3d4c70747742d914b42e5ef1ab2ee1df27d0c9418f280a7609d8e'
+FIXTURE=Path(__file__).parent/'fixtures/destination-fence-model-v59-watchdog-history.json'
+FIXTURE_SHA='6fc6b7cf7da4d7f69544c3a9f65df2671cac80b03dc4bea5c941bfdd72209c4a'
+INVENTORY=FIXTURE.with_name('destination-path-inventory-v59-watchdog-history.json')
+INVENTORY_SHA='0a486b36bccff2ff9fa1c78f9034dee1ae1c539b2bddf772764f7fc2dfc3e7c0'
 MODEL=json.loads(FIXTURE.read_text())
 MEMBERS=[(kind,member) for kind in ('writer','reader') for member in MODEL[kind+'s']]
 
@@ -1289,7 +1289,7 @@ def test_v57_retry_remove_continuation_inventory_transition():
 def test_v58_episode_search_inventory_transition():
     from collections import Counter
     parent=INVENTORY.with_name('destination-path-inventory-v57-retry-remove-continuation.json')
-    before=json.loads(parent.read_bytes()); current=json.loads(INVENTORY.read_bytes())
+    before=json.loads(parent.read_bytes()); current=json.loads(INVENTORY.with_name('destination-path-inventory-v58-episode-search.json').read_bytes())
     assert current['parent_inventory_sha256']==hashlib.sha256(parent.read_bytes()).hexdigest()
     assert current['snapshot_revision']=='v58-episode-search'
     assert not current['added_audited_paths'] and not current['removed_audited_paths']
@@ -1300,6 +1300,26 @@ def test_v58_episode_search_inventory_transition():
     assert calls(before['static_sink_calls'])-calls(current['static_sink_calls'])==Counter({})
     assert calls(current['static_sink_calls'])-calls(before['static_sink_calls'])==Counter({})
     assert current['private_review_sha256']=='1de1a3e63b7adad0bab43c29b2c2a43103c8b3d25d981fc6cc82ad275093fe52'
+    assert current['runtime_completeness']==before['runtime_completeness']=='UNPROVED'
+    assert current['source_search_is_completeness_proof'] is False
+    assert all(not e['runtime_fenced'] for e in current['writer_groups'])
+    assert all(not e['runtime_authority_complete'] for e in current['reader_domains'])
+
+
+def test_v59_watchdog_history_inventory_transition():
+    from collections import Counter
+    parent=INVENTORY.with_name('destination-path-inventory-v58-episode-search.json')
+    before=json.loads(parent.read_bytes()); current=json.loads(INVENTORY.read_bytes())
+    assert current['parent_inventory_sha256']==hashlib.sha256(parent.read_bytes()).hexdigest()
+    assert current['snapshot_revision']=='v59-watchdog-history'
+    assert not current['added_audited_paths'] and not current['removed_audited_paths']
+    pins=lambda inv:{x['path']:x['sha256'] for x in inv['audited_python_files']}
+    assert {p for p in pins(current) if pins(before).get(p)!=pins(current)[p]}=={'watchdog.py'}
+    assert current['reviewed_source_changes']==[{'path':'watchdog.py','old_sha256':pins(before)['watchdog.py'],'new_sha256':pins(current)['watchdog.py']}]
+    calls=lambda cs:Counter((x['path'],x['function'],x['call']) for x in cs)
+    assert calls(before['static_sink_calls'])-calls(current['static_sink_calls'])==Counter({})
+    assert calls(current['static_sink_calls'])-calls(before['static_sink_calls'])==Counter({})
+    assert current['private_review_sha256']=='a01967c2184671c9d51f77804fb34488e6b8065add7696a2e97f7d54ac963bac'
     assert current['runtime_completeness']==before['runtime_completeness']=='UNPROVED'
     assert current['source_search_is_completeness_proof'] is False
     assert all(not e['runtime_fenced'] for e in current['writer_groups'])
