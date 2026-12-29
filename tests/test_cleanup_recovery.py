@@ -92,7 +92,7 @@ def test_series_search_uses_show_folder_not_season(monkeypatch, tmp_path):
     media = tmp_path / "media"
     folder = media / "series" / "Synthetic Show" / "Season 01"
     folder.mkdir(parents=True)
-    original = folder / "episode.strm"
+    original = folder / "episode.S03E05.strm"
     original.write_text("torrent_id=5")
     names = []
     monkeypatch.setattr(cleanup, "MEDIA_PATH", media)
@@ -101,3 +101,54 @@ def test_series_search_uses_show_folder_not_season(monkeypatch, tmp_path):
     monkeypatch.setattr(cleanup, "_resolve_imdb", lambda title, *_args: names.append(title))
     assert cleanup._repair_strm(original, 1, []) == "failed"
     assert names == ["Synthetic Show"]
+
+
+def test_series_repair_searches_requested_episode(monkeypatch, tmp_path):
+    media = tmp_path / "media"
+    folder = media / "series" / "Synthetic Show" / "Season 03"
+    folder.mkdir(parents=True)
+    original = folder / "Synthetic.Show.S03E05.strm"
+    original.write_text("torrent_id=5")
+    calls = []
+    monkeypatch.setattr(cleanup, "MEDIA_PATH", media)
+    monkeypatch.setattr(cleanup, "db", SimpleNamespace(insert_repair_item=lambda *_args: None))
+    monkeypatch.setattr(cleanup, "_resolve_imdb", lambda *_args: "tt1234567")
+    monkeypatch.setattr(cleanup, "_fetch_candidates", lambda *args, **kwargs: calls.append((args, kwargs)) or [])
+    assert cleanup._repair_strm(original, 1, []) == "failed"
+    assert calls[0][1] == {"season": 3, "episode": 5}
+
+
+def test_series_repair_without_episode_never_searches(monkeypatch, tmp_path):
+    media = tmp_path / "media"
+    folder = media / "series" / "Synthetic Show" / "Season 03"
+    folder.mkdir(parents=True)
+    original = folder / "Synthetic.Show.strm"
+    original.write_text("torrent_id=5")
+    items, calls = [], []
+    monkeypatch.setattr(cleanup, "MEDIA_PATH", media)
+    monkeypatch.setattr(cleanup, "db", SimpleNamespace(insert_repair_item=lambda *args: items.append(args)))
+    monkeypatch.setattr(cleanup, "_resolve_imdb", lambda *_args: "tt1234567")
+    monkeypatch.setattr(cleanup, "_fetch_candidates", lambda *args, **kwargs: calls.append(args) or [])
+    assert cleanup._repair_strm(original, 1, []) == "failed"
+    assert calls == []
+    assert items[0][-2:] == ("failed", "episode number not found")
+
+
+def test_series_candidate_providers_receive_requested_episode(monkeypatch):
+    import sys
+    calls = []
+    def fetch(provider):
+        def inner(*args, **kwargs):
+            calls.append((provider, kwargs))
+            return []
+        return inner
+    monkeypatch.setitem(sys.modules, "mediafusion", SimpleNamespace(fetch_streams=fetch("mediafusion")))
+    monkeypatch.setitem(sys.modules, "prowlarr", SimpleNamespace(fetch_streams=fetch("prowlarr")))
+    monkeypatch.setitem(sys.modules, "release_sanity", SimpleNamespace(series_identity=lambda *_: None))
+    monkeypatch.setattr(cleanup, "_settings", {"ZILEAN_ENABLED": True})
+    monkeypatch.setattr(cleanup.zilean, "fetch_streams", fetch("zilean"))
+    monkeypatch.setattr(cleanup.torrentio, "fetch_streams", fetch("torrentio"))
+    monkeypatch.setattr(cleanup.torrentio, "rank_streams", lambda rows, **kwargs: rows)
+    cleanup._fetch_candidates("tt1234567", "Synthetic", "series", season=3, episode=5)
+    assert {name for name, _ in calls} == {"zilean", "torrentio", "mediafusion", "prowlarr"}
+    assert all(data["season"] == 3 and data["episode"] == 5 for _, data in calls)
