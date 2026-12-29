@@ -71,6 +71,20 @@ def test_failed_removal_keeps_work_for_a_later_run(monkeypatch):
     def fail(_item):
         raise RuntimeError("synthetic")
     namespace["db"].remove_retry = fail
-    with pytest.raises(RuntimeError):
-        namespace["run_due"]()
+    assert namespace["run_due"]() == 0
+    assert list(pending) == [1]
+
+
+def test_failed_removal_does_not_block_later_items(monkeypatch):
+    namespace, processor, pending = setup_queue(monkeypatch)
+    pending[2] = dict(pending[1], id=2, title="second")
+    seen = []
+    processor.process = lambda request, **_kwargs: seen.append(request.title)
+    def remove(item):
+        if item == 1:
+            raise RuntimeError("invented")
+        pending.pop(item)
+    namespace["db"].remove_retry = remove
+    assert namespace["run_due"]() == 1
+    assert seen == ["synthetic", "second"]
     assert list(pending) == [1]
