@@ -86,3 +86,18 @@ def test_failed_repairs_are_paused_for_three_days(monkeypatch, tmp_path):
         assert cleanup._recently_failed_paths() == {"recent.strm"}
     finally:
         conn.close()
+
+
+def test_series_search_uses_show_folder_not_season(monkeypatch, tmp_path):
+    media = tmp_path / "media"
+    folder = media / "series" / "Synthetic Show" / "Season 01"
+    folder.mkdir(parents=True)
+    original = folder / "episode.strm"
+    original.write_text("torrent_id=5")
+    names = []
+    monkeypatch.setattr(cleanup, "MEDIA_PATH", media)
+    monkeypatch.setattr(cleanup, "db", SimpleNamespace(insert_repair_item=lambda *_args: None))
+    monkeypatch.setattr(cleanup, "_parse_folder_name", lambda name: (name, None))
+    monkeypatch.setattr(cleanup, "_resolve_imdb", lambda title, *_args: names.append(title))
+    assert cleanup._repair_strm(original, 1, []) == "failed"
+    assert names == ["Synthetic Show"]
