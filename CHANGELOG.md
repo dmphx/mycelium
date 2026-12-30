@@ -31,6 +31,15 @@ All notable changes to Mycelium are documented in this file.
   as new ones already are. A deleted film waits for the next full scan, because
   Jellyfin answers a notice for one film with a refresh of the whole film library
 
+### Changed
+
+- A request line has to name a path with one leading slash; any other form gets
+  404 on every route. Browsers, players, webhooks and proxies already send it
+  that way
+- `/spore-nfs/` answers only callers that connect straight to the application.
+  A request with a proxy's header (`X-Forwarded-*`, `X-Real-Ip`, `Forwarded`,
+  `Via`) gets 404. The NFS server in the container is not affected
+
 ### Removed
 
 - The byte server on port 8089 and the preload library for Plex that used it.
