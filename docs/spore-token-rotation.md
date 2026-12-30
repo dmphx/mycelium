@@ -148,3 +148,19 @@ routes it. `auth.py` therefore serves a no-login path only when the request
 line spells it plainly: an encoded slash (`%2F`), an encoded or literal
 backslash, or a parent segment (`..`, `%2E%2E`) on a public prefix answers 404.
 This is the application's own copy of the refusal the Traefik routers carry.
+
+The request line must also name a path the usual way, with one leading slash.
+`GET http://host/path`, `GET http:path`, `GET path` and `GET //path` answer 404
+on every route; clients of this application send none of them. Only the signed
+integration receiver keeps its own answer. A server that records no request
+line (neither `RAW_URI` nor `REQUEST_URI`) gets 404 too.
+
+## The Spore listing is internal
+
+`/spore-nfs/tree` and `/spore-nfs/size/<token>` have two kinds of readers: the
+spore-nfs process in the container, and maintenance jobs on the host. Both
+connect straight to the application. `auth.py` answers 404 for `/spore-nfs/`
+when the request carries a proxy header (`X-Forwarded-*`, `X-Real-Ip`,
+`Forwarded`, `Via`). A proxy that adds none of these is not recognised: do not
+give it a route to `/spore-nfs/`. `/stream/` and `/spore-stream/` are served
+through a proxy as before.
