@@ -15,10 +15,10 @@ import request_execution_plans as plans
 import request_plan_refresh as refresh
 from test_request_execution_plans import env, digest
 
-FIXTURE=Path(__file__).parent/'fixtures/destination-fence-model-v65-backup-publish.json'
-FIXTURE_SHA='6b8df49c3b1358bbfa3ba9a77c5c719020ac36654a51217dc6d16fdf3cfab241'
-INVENTORY=FIXTURE.with_name('destination-path-inventory-v65-backup-publish.json')
-INVENTORY_SHA='8d04b0fd9d5b1a6bdba645044e2fa2affd9dbc3ee409b3f2e4ca57cc1d606670'
+FIXTURE=Path(__file__).parent/'fixtures/destination-fence-model-v66-plain-request-lines.json'
+FIXTURE_SHA='da159b08d72ff19d2a0ac37317e78f4fd0e7ca18cb57b5c930186f69c5905946'
+INVENTORY=FIXTURE.with_name('destination-path-inventory-v66-plain-request-lines.json')
+INVENTORY_SHA='b4b2e2d4633ebf825f6ffac5f850e1dccd76b72980edb6ecd8981f9c4a7f6908'
 MODEL=json.loads(FIXTURE.read_text())
 MEMBERS=[(kind,member) for kind in ('writer','reader') for member in MODEL[kind+'s']]
 
@@ -1429,7 +1429,7 @@ def test_v64_wanted_row_recheck_inventory_transition():
 def test_v65_backup_publish_inventory_transition():
     from collections import Counter
     parent=INVENTORY.with_name('destination-path-inventory-v64-wanted-row-recheck.json')
-    before=json.loads(parent.read_bytes()); current=json.loads(INVENTORY.read_bytes())
+    before=json.loads(parent.read_bytes()); current=json.loads(INVENTORY.with_name('destination-path-inventory-v65-backup-publish.json').read_bytes())
     assert current['parent_inventory_sha256']==hashlib.sha256(parent.read_bytes()).hexdigest()
     assert current['snapshot_revision']=='v65-backup-publish'
     assert not current['added_audited_paths'] and not current['removed_audited_paths']
@@ -1442,5 +1442,24 @@ def test_v65_backup_publish_inventory_transition():
     assert current['private_review_sha256']=='4a5bcffdbba0603037bb1c081954bb5c1cdfd25e062fbd5f98ca9d5c7bc67662'
     assert current['runtime_completeness']==before['runtime_completeness']=='UNPROVED'
     assert current['source_search_is_completeness_proof'] is False
+    assert all(not e['runtime_fenced'] for e in current['writer_groups'])
+    assert all(not e['runtime_authority_complete'] for e in current['reader_domains'])
+
+
+def test_v66_repins_only_the_login_hook():
+    parent=INVENTORY.with_name('destination-path-inventory-v65-backup-publish.json')
+    before=json.loads(parent.read_bytes()); current=json.loads(INVENTORY.read_bytes())
+    assert current['parent_inventory_sha256']==hashlib.sha256(parent.read_bytes()).hexdigest()
+    assert current['snapshot_revision']=='v66-plain-request-lines'
+    assert current['added_audited_paths']==[] and current['removed_audited_paths']==[]
+    pins=lambda inv:{x['path']:x['sha256'] for x in inv['audited_python_files']}
+    assert {p for p in pins(current) if pins(before).get(p)!=pins(current)[p]}=={'auth.py'}
+    assert set(pins(current))-set(pins(before))==set(current['added_audited_paths']) and set(pins(before))<=set(pins(current))
+    assert current['reviewed_source_changes']==[{'path':p,'old_sha256':pins(before).get(p),'new_sha256':pins(current)[p]} for p in ['auth.py']]
+    strip=lambda calls:sorted((x['path'],x['function'],x['call']) for x in calls)
+    assert strip(current['static_sink_calls'])==strip(before['static_sink_calls'])
+    assert current['private_review_sha256']=='7ad6c5177f701f5879e8d38ed957cd76d582b0791dfabf0dab67d6552b50908e'
+    for key in ['omitted_runtime_domains','required_before_live_authority','runtime_completeness','source_search_is_completeness_proof','model_qualification_only']:
+        assert current[key]==before[key]
     assert all(not e['runtime_fenced'] for e in current['writer_groups'])
     assert all(not e['runtime_authority_complete'] for e in current['reader_domains'])
